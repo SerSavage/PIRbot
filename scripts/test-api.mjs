@@ -133,3 +133,16 @@ await check("frontend index is served", async () => {
   const html = await response.text();
   assert(html.includes("PROJECT ICARUS"), "index missing title");
 });
+
+await check("Activity document can be embedded by Discord", async () => {
+  const response = await fetch(`${base}/`);
+  assert(response.ok, `HTTP ${response.status}`);
+  const frameOptions = response.headers.get("x-frame-options");
+  assert(!frameOptions, `GET / still sends X-Frame-Options: ${frameOptions}`);
+  const csp = response.headers.get("content-security-policy") || "";
+  assert(csp.includes("frame-ancestors"), "GET / is missing a frame-ancestors policy");
+  assert(csp.includes("https://discord.com"), "frame-ancestors does not allow discord.com");
+  assert(csp.includes("https://*.discordsays.com"), "frame-ancestors does not allow discordsays.com");
+  const coop = (response.headers.get("cross-origin-opener-policy") || "").toLowerCase();
+  assert(coop !== "same-origin", "GET / still sends Cross-Origin-Opener-Policy: same-origin");
+});

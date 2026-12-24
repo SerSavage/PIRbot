@@ -17,11 +17,36 @@ const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
+// Discord loads Activities in an iframe on discord.com / discordsays.com.
+// Helmet's default X-Frame-Options: SAMEORIGIN blocks that embed and leaves a blank panel.
+// frame-ancestors replaces X-Frame-Options in current browsers and keeps other sites from framing the Activity.
+const activityFrameAncestors = [
+  "'self'",
+  "https://discord.com",
+  "https://*.discord.com",
+  "https://discordapp.com",
+  "https://*.discordapp.com",
+  "https://discordsays.com",
+  "https://*.discordsays.com",
+];
+
 app.use(
   helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        // Keep the previous open resource policy. Only frame-ancestors is added,
+        // so the Activity can load its own scripts, styles, and API calls.
+        defaultSrc: helmet.contentSecurityPolicy.dangerouslyDisableDefaultSrc,
+        frameAncestors: activityFrameAncestors,
+      },
+    },
     crossOriginEmbedderPolicy: false,
+    // The Embedded App SDK handshake uses postMessage with the Discord parent frame.
+    // COOP same-origin can isolate that frame and break the handshake.
+    crossOriginOpenerPolicy: { policy: "unsafe-none" },
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    xFrameOptions: false,
   }),
 );
 

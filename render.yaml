@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: pir-roadmap-activity
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRELLO_BOARD_ID
+        value: jzckf5pd
+      - key: DISCORD_GUILD_ID
+        value: "1535651561852903516"
+      - key: DISCORD_CHANNEL_ID
+        value: "1585692839818432592"
+      - key: DISCORD_CLIENT_ID
+        sync: false
+      - key: DISCORD_CLIENT_SECRET
+        sync: false
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: DISCORD_PUBLIC_KEY
+        sync: false
+      - key: TRELLO_API_KEY
+        sync: false
+      - key: TRELLO_API_TOKEN
+        sync: false
+      - key: APP_BASE_URL
+        sync: false

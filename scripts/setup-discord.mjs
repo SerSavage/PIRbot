@@ -79,7 +79,8 @@ async function registerCommands() {
   }
 
   const existingGuild = await discord(`/applications/${clientId}/guilds/${guildId}/commands`);
-  const kept = (existingGuild ?? []).filter((command) => command.name !== "roadmap");
+  const owned = new Set(["roadmap", "roadmap-summary"]);
+  const kept = (existingGuild ?? []).filter((command) => !owned.has(command.name));
   const next = [
     ...kept.map((command) => ({
       name: command.name,
@@ -92,17 +93,22 @@ async function registerCommands() {
       description: "Open Project Icarus: Rebirth Development Roadmap",
       type: CHAT_INPUT_TYPE,
     },
+    {
+      name: "roadmap-summary",
+      description: "Post a readable summary of the live Trello roadmap",
+      type: CHAT_INPUT_TYPE,
+    },
   ];
 
   const registered = await discord(`/applications/${clientId}/guilds/${guildId}/commands`, {
     method: "PUT",
     body: next,
   });
-  const roadmap = (registered ?? []).find((command) => command.name === "roadmap");
+  const names = new Set((registered ?? []).map((command) => command.name));
   console.log(
-    roadmap
-      ? `Registered guild slash command /roadmap on guild ${guildId}.`
-      : "Guild command registration completed, but /roadmap was not returned.",
+    names.has("roadmap") && names.has("roadmap-summary")
+      ? `Registered guild slash commands /roadmap and /roadmap-summary on guild ${guildId}.`
+      : "Guild command registration completed, but both roadmap commands were not returned.",
   );
   console.log(
     "Slash command and button launches need the Interactions Endpoint URL set to APP_BASE_URL/api/interactions.",

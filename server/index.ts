@@ -6,6 +6,7 @@ import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { cacheSnapshot, getLastUpdated, getRoadmap } from "./cache.js";
 import { ACTIVITY_TITLE, config, discordOAuthConfigured, trelloAuthConfigured } from "./config.js";
+import { registerGuildCommands } from "./commands.js";
 import { exchangeDiscordCode, handleInteractions } from "./discord.js";
 import { log } from "./log.js";
 import { isAllowedTrelloMediaUrl, stripCredentialParams, withServerTrelloAuth } from "./urls.js";
@@ -233,6 +234,10 @@ const server = app.listen(config.port, "0.0.0.0", () => {
     nodeEnv: config.nodeEnv,
     board: config.trelloBoardId,
     trelloAuth: trelloAuthConfigured(),
+  });
+  void registerGuildCommands().catch((error: unknown) => {
+    const reason = error instanceof Error ? error.message : "Discord command registration failed";
+    log.error("discord_command_registration_failed", { reason });
   });
 });
 

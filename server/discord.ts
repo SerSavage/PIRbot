@@ -1,17 +1,23 @@
 import type { Request, Response } from "express";
 import { verifyKey } from "discord-interactions";
+import { getRoadmap } from "./cache.js";
 import { config, discordOAuthConfigured } from "./config.js";
 import { log } from "./log.js";
+import { buildRoadmapSummaryMessages } from "./summary.js";
 
 const INTERACTION_PING = 1;
 const INTERACTION_COMMAND = 2;
 const INTERACTION_COMPONENT = 3;
 const RESPONSE_PONG = 1;
+const RESPONSE_DEFERRED_CHANNEL_MESSAGE = 5;
 const RESPONSE_LAUNCH_ACTIVITY = 12;
 const OPEN_ROADMAP_BUTTON = "open_roadmap";
+const DISCORD_API = "https://discord.com/api/v10";
 
 type DiscordInteraction = {
   type?: number;
+  token?: string;
+  application_id?: string;
   data?: {
     name?: string;
     custom_id?: string;
@@ -92,5 +98,69 @@ export async function handleInteractions(req: Request, res: Response): Promise<v
     return;
   }
 
+  if (interaction.type === INTERACTION_COMMAND && commandName === "roadmap-summary") {
+    const applicationId = interaction.application_id || config.discordClientId;
+    const token = interaction.token ?? "";
+    if (!applicationId || !token) {
+      res.status(400).json({ error: "Interaction is missing Discord callback details" });
+      return;
+    }
+
+    // Public channel message. Do not set the ephemeral flag.
+    res.json({ type: RESPONSE_DEFERRED_CHANNEL_MESSAGE });
+    void publishRoadmapSummary(applicationId, token);
+    return;
+  }
+
   res.status(400).json({ error: "Unsupported interaction" });
+}
+
+async function discordWebhook(
+  applicationId: string,
+  token: string,
+  pathname: string,
+  method: "PATCH" | "POST",
+  content: string,
+): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.discordTimeoutMs);
+  try {
+    const response = await fetch(`${DISCORD_API}/webhooks/${applicationId}/${token}${pathname}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content,
+        allowed_mentions: { parse: [] },
+      }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Discord follow-up failed with HTTP ${response.status}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function publishRoadmapSummary(applicationId: string, token: string): Promise<void> {
+  let messages: string[];
+  try {
+    const payload = await getRoadmap();
+    messages = buildRoadmapSummaryMessages({ kind: "board", payload });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Roadmap unavailable";
+    log.warn("roadmap_summary_unavailable", { reason });
+    messages = buildRoadmapSummaryMessages({ kind: "unavailable" });
+  }
+
+  try {
+    const [first, ...rest] = messages;
+    await discordWebhook(applicationId, token, "/messages/@original", "PATCH", first ?? "");
+    for (const content of rest) {
+      await discordWebhook(applicationId, token, "", "POST", content);
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Discord follow-up failed";
+    log.error("roadmap_summary_publish_failed", { reason });
+  }
 }

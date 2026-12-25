@@ -8,6 +8,7 @@ import { cacheSnapshot, getLastUpdated, getRoadmap } from "./cache.js";
 import { ACTIVITY_TITLE, config, discordOAuthConfigured, trelloAuthConfigured } from "./config.js";
 import { registerGuildCommands } from "./commands.js";
 import { exchangeDiscordCode, handleInteractions } from "./discord.js";
+import { startSummaryWatch } from "./summary-watch.js";
 import { log } from "./log.js";
 import { isAllowedTrelloMediaUrl, stripCredentialParams, withServerTrelloAuth } from "./urls.js";
 
@@ -239,6 +240,7 @@ const server = app.listen(config.port, "0.0.0.0", () => {
     const reason = error instanceof Error ? error.message : "Discord command registration failed";
     log.error("discord_command_registration_failed", { reason });
   });
+  startSummaryWatch();
 });
 
 function shutdown(signal: string) {

@@ -1,9 +1,8 @@
 import type { Request, Response } from "express";
 import { verifyKey } from "discord-interactions";
-import { getRoadmap } from "./cache.js";
 import { config, discordOAuthConfigured } from "./config.js";
 import { log } from "./log.js";
-import { buildRoadmapSummaryMessages } from "./summary.js";
+import { evaluateManualSummary, postRoadmapSummary } from "./summary-watch.js";
 
 const INTERACTION_PING = 1;
 const INTERACTION_COMMAND = 2;
@@ -11,6 +10,7 @@ const INTERACTION_COMPONENT = 3;
 const RESPONSE_PONG = 1;
 const RESPONSE_DEFERRED_CHANNEL_MESSAGE = 5;
 const RESPONSE_LAUNCH_ACTIVITY = 12;
+const EPHEMERAL_FLAG = 64;
 const OPEN_ROADMAP_BUTTON = "open_roadmap";
 const DISCORD_API = "https://discord.com/api/v10";
 
@@ -18,6 +18,7 @@ type DiscordInteraction = {
   type?: number;
   token?: string;
   application_id?: string;
+  channel_id?: string;
   data?: {
     name?: string;
     custom_id?: string;
@@ -101,39 +102,37 @@ export async function handleInteractions(req: Request, res: Response): Promise<v
   if (interaction.type === INTERACTION_COMMAND && commandName === "roadmap-summary") {
     const applicationId = interaction.application_id || config.discordClientId;
     const token = interaction.token ?? "";
-    if (!applicationId || !token) {
+    const channelId = interaction.channel_id ?? "";
+    if (!applicationId || !token || !channelId) {
       res.status(400).json({ error: "Interaction is missing Discord callback details" });
       return;
     }
 
-    // Public channel message. Do not set the ephemeral flag.
-    res.json({ type: RESPONSE_DEFERRED_CHANNEL_MESSAGE });
-    void publishRoadmapSummary(applicationId, token);
+    // Defer privately first so an unchanged roadmap does not create a public channel message.
+    res.json({ type: RESPONSE_DEFERRED_CHANNEL_MESSAGE, data: { flags: EPHEMERAL_FLAG } });
+    void publishRoadmapSummary(applicationId, token, channelId);
     return;
   }
 
   res.status(400).json({ error: "Unsupported interaction" });
 }
 
-async function discordWebhook(
-  applicationId: string,
-  token: string,
-  pathname: string,
-  method: "PATCH" | "POST",
-  content: string,
-): Promise<void> {
+async function editOriginalReply(applicationId: string, token: string, content: string): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.discordTimeoutMs);
   try {
-    const response = await fetch(`${DISCORD_API}/webhooks/${applicationId}/${token}${pathname}`, {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        content,
-        allowed_mentions: { parse: [] },
-      }),
-      signal: controller.signal,
-    });
+    const response = await fetch(
+      `${DISCORD_API}/webhooks/${applicationId}/${token}/messages/@original`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content,
+          allowed_mentions: { parse: [] },
+        }),
+        signal: controller.signal,
+      },
+    );
     if (!response.ok) {
       throw new Error(`Discord follow-up failed with HTTP ${response.status}`);
     }
@@ -142,25 +141,52 @@ async function discordWebhook(
   }
 }
 
-async function publishRoadmapSummary(applicationId: string, token: string): Promise<void> {
-  let messages: string[];
-  try {
-    const payload = await getRoadmap();
-    messages = buildRoadmapSummaryMessages({ kind: "board", payload });
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : "Roadmap unavailable";
-    log.warn("roadmap_summary_unavailable", { reason });
-    messages = buildRoadmapSummaryMessages({ kind: "unavailable" });
+function unchangedMessage(postedAt: string): string {
+  const unix = Math.floor(Date.parse(postedAt) / 1000);
+  if (!Number.isFinite(unix)) {
+    return "The roadmap has not changed since the last summary.";
   }
+  return `The roadmap has not changed. The last summary was posted <t:${unix}:f>.`;
+}
 
+async function publishRoadmapSummary(
+  applicationId: string,
+  token: string,
+  channelId: string,
+): Promise<void> {
   try {
-    const [first, ...rest] = messages;
-    await discordWebhook(applicationId, token, "/messages/@original", "PATCH", first ?? "");
-    for (const content of rest) {
-      await discordWebhook(applicationId, token, "", "POST", content);
+    const decision = await evaluateManualSummary();
+    if (decision.action === "unchanged") {
+      await editOriginalReply(applicationId, token, unchangedMessage(decision.postedAt));
+      return;
     }
+    if (decision.action === "unavailable") {
+      await editOriginalReply(
+        applicationId,
+        token,
+        "The Trello roadmap is unavailable right now. No cached board is available.",
+      );
+      return;
+    }
+    if (!config.discordBotToken) {
+      await editOriginalReply(
+        applicationId,
+        token,
+        "The roadmap summary could not be posted because the bot token is not configured.",
+      );
+      return;
+    }
+
+    await postRoadmapSummary(channelId, false);
+    await editOriginalReply(applicationId, token, "Posted the current roadmap summary.");
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Discord follow-up failed";
     log.error("roadmap_summary_publish_failed", { reason });
+    try {
+      await editOriginalReply(applicationId, token, "The roadmap summary could not be posted.");
+    } catch (replyError) {
+      const replyReason = replyError instanceof Error ? replyError.message : "reply failed";
+      log.error("roadmap_summary_reply_failed", { reason: replyReason });
+    }
   }
 }

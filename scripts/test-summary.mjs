@@ -4,7 +4,11 @@
  * Usage: node scripts/test-summary.mjs [baseUrl]
  */
 
-import { buildRoadmapSummaryMessages, summaryContainsEveryCard } from "../dist/server/summary.js";
+import {
+  buildRoadmapSummaryMessages,
+  roadmapFingerprint,
+  summaryContainsEveryCard,
+} from "../dist/server/summary.js";
 
 const base = process.argv[2] || "http://127.0.0.1:3000";
 const LIMIT = 2000;
@@ -38,6 +42,20 @@ assert(
   "stale summary did not say the cached board was used",
 );
 assert(summaryContainsEveryCard(payload, staleMessages), "stale summary omitted a live list or card");
+assert(
+  roadmapFingerprint(payload) === roadmapFingerprint({ ...payload, stale: true, fetchedAt: "changed" }),
+  "fingerprint changed when only cache metadata changed",
+);
+assert(messages.at(-1)?.includes(`Summary id: ${roadmapFingerprint(payload)}`), "summary missing fingerprint");
+const renamed = {
+  ...payload,
+  lists: payload.lists.map((list, index) =>
+    index === 0
+      ? { ...list, cards: list.cards.map((card, cardIndex) => (cardIndex === 0 ? { ...card, name: `${card.name} changed` } : card)) }
+      : list,
+  ),
+};
+assert(roadmapFingerprint(payload) !== roadmapFingerprint(renamed), "fingerprint ignored a card title change");
 
 const unavailable = buildRoadmapSummaryMessages({ kind: "unavailable" });
 assert(unavailable.length === 1, "unavailable summary should be one message");

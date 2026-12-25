@@ -23,3 +23,6 @@ Thumbs.db
 
 # TypeScript
 *.tsbuildinfo
+
+# Local summary post memory. Render disks are ephemeral; channel history is the durable source.
+var/

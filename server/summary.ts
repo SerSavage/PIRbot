@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { RoadmapCard, RoadmapPayload } from "./types.js";
 
 export const DISCORD_MESSAGE_LIMIT = 2000;
@@ -104,11 +105,51 @@ export function packDiscordMessages(lines: SummaryLine[], limit = DISCORD_MESSAG
   return chunks.length > 0 ? chunks : ["The Trello roadmap is unavailable right now. No cached board is available."];
 }
 
+export function roadmapFingerprint(payload: RoadmapPayload): string {
+  const canonical = {
+    boardName: payload.board.name,
+    boardUrl: payload.board.url,
+    lists: payload.lists.map((list) => ({
+      name: list.name,
+      cards: list.cards.map((card) => ({
+        name: card.name,
+        labels: card.labels.map((label) => label.name),
+      })),
+    })),
+  };
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
+}
+
+export function summaryIdLine(fingerprint: string): string {
+  return `Summary id: ${fingerprint}`;
+}
+
+export function readSummaryId(content: string): string | null {
+  const match = content.match(/(?:^|\n)Summary id: ([a-f0-9]{16})\s*$/);
+  return match?.[1] ?? null;
+}
+
+function appendSummaryId(messages: string[], fingerprint: string): string[] {
+  const line = summaryIdLine(fingerprint);
+  if (messages.length === 0) {
+    return [line];
+  }
+  const next = [...messages];
+  const last = next[next.length - 1] ?? "";
+  const combined = `${last}\n\n${line}`;
+  if (combined.length <= DISCORD_MESSAGE_LIMIT) {
+    next[next.length - 1] = combined;
+    return next;
+  }
+  next.push(line);
+  return next;
+}
+
 export function buildRoadmapSummaryMessages(source: RoadmapSummarySource): string[] {
   if (source.kind === "unavailable") {
     return ["The Trello roadmap is unavailable right now. No cached board is available."];
   }
-  return packDiscordMessages(boardLines(source.payload));
+  return appendSummaryId(packDiscordMessages(boardLines(source.payload)), roadmapFingerprint(source.payload));
 }
 
 export function summaryContainsEveryCard(payload: RoadmapPayload, messages: string[]): boolean {

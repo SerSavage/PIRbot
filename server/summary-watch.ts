@@ -1,7 +1,7 @@
 import { getRoadmap } from "./cache.js";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { buildRoadmapSummaryMessages, roadmapFingerprint } from "./summary.js";
+import { roadmapChannelPost, roadmapFingerprint, summaryComponentId } from "./summary.js";
 import {
   getSummaryPostState,
   recoverSummaryPostState,
@@ -9,6 +9,10 @@ import {
 } from "./summary-state.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
+const SUPPRESS_EMBEDS = 4;
+const ACTION_ROW = 1;
+const BUTTON = 2;
+const SECONDARY_BUTTON = 2;
 export const SUMMARY_AUTO_POST_COOLDOWN_MS = 5 * 60_000;
 
 let queue: Promise<void> = Promise.resolve();
@@ -23,7 +27,7 @@ function withSummaryLock<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function postChannelMessage(channelId: string, content: string): Promise<string> {
+async function postChannelMessage(channelId: string, content: string, fingerprint: string): Promise<string> {
   const controller = new AbortController();
   const timerHandle = setTimeout(() => controller.abort(), config.discordTimeoutMs);
   try {
@@ -35,7 +39,22 @@ async function postChannelMessage(channelId: string, content: string): Promise<s
       },
       body: JSON.stringify({
         content,
+        flags: SUPPRESS_EMBEDS,
         allowed_mentions: { parse: [] },
+        components: [
+          {
+            type: ACTION_ROW,
+            components: [
+              {
+                type: BUTTON,
+                style: SECONDARY_BUTTON,
+                label: "Roadmap",
+                custom_id: summaryComponentId(fingerprint),
+                disabled: true,
+              },
+            ],
+          },
+        ],
       }),
       signal: controller.signal,
     });
@@ -64,11 +83,7 @@ export async function postRoadmapSummary(channelId: string, autoPost: boolean): 
         return state?.postedAt ?? "";
       }
     }
-    const messages = buildRoadmapSummaryMessages({ kind: "board", payload });
-    let postedAt = new Date().toISOString();
-    for (const content of messages) {
-      postedAt = await postChannelMessage(channelId, content);
-    }
+    const postedAt = await postChannelMessage(channelId, roadmapChannelPost(payload), fingerprint);
     await rememberSummaryPost({ fingerprint, postedAt, autoPost });
     log.info("roadmap_summary_posted", { autoPost, channelId, fingerprint });
     return postedAt;

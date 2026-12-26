@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { readLegacySummaryId, readSummaryComponentId } from "./summary.js";
+import { isBoardLinkPost, readLegacySummaryId, readSummaryComponentId } from "./summary.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 
@@ -111,10 +111,12 @@ async function readLatestChannelSummary(): Promise<{ fingerprint: string; posted
       continue;
     }
     const fingerprint = readMessageFingerprint(message);
-    if (!fingerprint || !message.timestamp) {
-      continue;
+    if (fingerprint && message.timestamp) {
+      return { fingerprint, postedAt: message.timestamp };
     }
-    return { fingerprint, postedAt: message.timestamp };
+    if (message.timestamp && isBoardLinkPost(message.content ?? "")) {
+      return { fingerprint: "", postedAt: message.timestamp };
+    }
   }
   return null;
 }

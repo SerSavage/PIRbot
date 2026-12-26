@@ -2,19 +2,23 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { isBoardLinkPost, readLegacySummaryId, readSummaryComponentId } from "./summary.js";
+import { isLegacyRoadmapControl, isRoadmapChannelPost, summaryPostText } from "./summary.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
+const SUMMARY_GROUP_WINDOW_MS = 2 * 60_000;
 
 export type SummaryPostState = {
   fingerprint: string;
+  postedText: string;
   postedAt: string;
   lastAutoPostAt: string | null;
   channelReadable: boolean;
+  staleMessageIds: string[];
 };
 
 type StoredState = {
   fingerprint?: string;
+  postedText?: string;
   postedAt?: string;
   lastAutoPostAt?: string | null;
 };
@@ -32,17 +36,11 @@ type DiscordMessage = {
   components?: DiscordComponent[];
 };
 
-function readMessageFingerprint(message: DiscordMessage): string | null {
-  for (const row of message.components ?? []) {
-    for (const component of row.components ?? []) {
-      const fingerprint = readSummaryComponentId(component.custom_id);
-      if (fingerprint) {
-        return fingerprint;
-      }
-    }
-  }
-  return readLegacySummaryId(message.content ?? "");
-}
+type ChannelSummary = {
+  postedText: string;
+  postedAt: string;
+  staleMessageIds: string[];
+};
 
 let memory: SummaryPostState | null = null;
 let recovered = false;
@@ -51,18 +49,38 @@ function statePath(): string {
   return path.resolve(process.cwd(), "var/roadmap-summary-state.json");
 }
 
-async function discordGet(pathname: string): Promise<unknown> {
+function messageHasLegacyControl(message: DiscordMessage): boolean {
+  for (const row of message.components ?? []) {
+    for (const component of row.components ?? []) {
+      if (isLegacyRoadmapControl(component.custom_id)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isRoadmapBotMessage(message: DiscordMessage): boolean {
+  return isRoadmapChannelPost(message.content ?? "") || messageHasLegacyControl(message);
+}
+
+async function discordRequest(pathname: string, method = "GET"): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.discordTimeoutMs);
   try {
     const response = await fetch(`${DISCORD_API}${pathname}`, {
+      method,
       headers: { Authorization: `Bot ${config.discordBotToken}` },
       signal: controller.signal,
     });
     if (!response.ok) {
-      throw new Error(`Discord API GET ${pathname} failed: HTTP ${response.status}`);
+      throw new Error(`Discord API ${method} ${pathname} failed: HTTP ${response.status}`);
     }
-    return (await response.json()) as unknown;
+    if (response.status === 204) {
+      return null;
+    }
+    const text = await response.text();
+    return text ? (JSON.parse(text) as unknown) : null;
   } finally {
     clearTimeout(timer);
   }
@@ -84,6 +102,7 @@ async function writeStoredState(state: SummaryPostState): Promise<void> {
       statePath(),
       JSON.stringify({
         fingerprint: state.fingerprint,
+        postedText: state.postedText,
         postedAt: state.postedAt,
         lastAutoPostAt: state.lastAutoPostAt,
       }),
@@ -95,30 +114,56 @@ async function writeStoredState(state: SummaryPostState): Promise<void> {
   }
 }
 
-async function readLatestChannelSummary(): Promise<{ fingerprint: string; postedAt: string } | null> {
-  const me = (await discordGet("/users/@me")) as { id?: string };
+async function readLatestChannelSummary(): Promise<ChannelSummary | null> {
+  const me = (await discordRequest("/users/@me")) as { id?: string };
   const botId = me.id;
   if (!botId) {
     throw new Error("Discord bot identity was unavailable");
   }
 
-  const messages = (await discordGet(
+  const messages = (await discordRequest(
     `/channels/${config.discordChannelId}/messages?limit=100`,
   )) as DiscordMessage[];
 
-  for (const message of messages ?? []) {
-    if (message.author?.id !== botId) {
-      continue;
-    }
-    const fingerprint = readMessageFingerprint(message);
-    if (fingerprint && message.timestamp) {
-      return { fingerprint, postedAt: message.timestamp };
-    }
-    if (message.timestamp && isBoardLinkPost(message.content ?? "")) {
-      return { fingerprint: "", postedAt: message.timestamp };
-    }
+  const botMessages = (messages ?? []).filter((message) => message.author?.id === botId);
+  const staleMessageIds = botMessages
+    .filter((message) => message.id && messageHasLegacyControl(message))
+    .map((message) => message.id as string);
+
+  const newestIndex = botMessages.findIndex((message) => isRoadmapBotMessage(message));
+  if (newestIndex < 0) {
+    return staleMessageIds.length > 0
+      ? { postedText: "", postedAt: "", staleMessageIds }
+      : null;
   }
-  return null;
+
+  const newest = botMessages[newestIndex];
+  const newestTime = Date.parse(newest?.timestamp ?? "");
+  const group: DiscordMessage[] = [];
+  for (let index = newestIndex; index < botMessages.length; index += 1) {
+    const message = botMessages[index];
+    if (!message || !isRoadmapBotMessage(message)) {
+      break;
+    }
+    const messageTime = Date.parse(message.timestamp ?? "");
+    if (
+      group.length > 0 &&
+      Number.isFinite(newestTime) &&
+      Number.isFinite(messageTime) &&
+      newestTime - messageTime > SUMMARY_GROUP_WINDOW_MS
+    ) {
+      break;
+    }
+    group.push(message);
+  }
+
+  const chronological = [...group].reverse();
+  const postedAt = chronological[chronological.length - 1]?.timestamp ?? newest?.timestamp ?? "";
+  return {
+    postedText: summaryPostText(chronological.map((message) => message.content ?? "")),
+    postedAt,
+    staleMessageIds,
+  };
 }
 
 export async function recoverSummaryPostState(): Promise<SummaryPostState | null> {
@@ -129,7 +174,7 @@ export async function recoverSummaryPostState(): Promise<SummaryPostState | null
 
   const stored = await readStoredState();
   let channelReadable = false;
-  let channelSummary: { fingerprint: string; postedAt: string } | null = null;
+  let channelSummary: ChannelSummary | null = null;
 
   if (config.discordBotToken) {
     try {
@@ -142,32 +187,44 @@ export async function recoverSummaryPostState(): Promise<SummaryPostState | null
   }
 
   const storedTime = stored?.postedAt ? Date.parse(stored.postedAt) : Number.NaN;
-  const channelTime = channelSummary ? Date.parse(channelSummary.postedAt) : Number.NaN;
+  const channelTime = channelSummary?.postedAt ? Date.parse(channelSummary.postedAt) : Number.NaN;
   const useChannel =
-    channelSummary && (!stored?.fingerprint || !Number.isFinite(storedTime) || channelTime >= storedTime);
+    Boolean(channelSummary?.postedAt) &&
+    (!stored?.postedText || !Number.isFinite(storedTime) || channelTime >= storedTime);
 
   if (useChannel && channelSummary) {
     memory = {
-      fingerprint: channelSummary.fingerprint,
+      fingerprint: stored?.fingerprint ?? "",
+      postedText: channelSummary.postedText,
       postedAt: channelSummary.postedAt,
       lastAutoPostAt: stored?.lastAutoPostAt ?? null,
       channelReadable,
+      staleMessageIds: channelSummary.staleMessageIds,
     };
-  } else if (stored?.fingerprint && stored.postedAt) {
+  } else if (stored?.postedText && stored.postedAt) {
     memory = {
-      fingerprint: stored.fingerprint,
+      fingerprint: stored.fingerprint ?? "",
+      postedText: stored.postedText,
       postedAt: stored.postedAt,
       lastAutoPostAt: stored.lastAutoPostAt ?? null,
       channelReadable,
+      staleMessageIds: channelSummary?.staleMessageIds ?? [],
     };
   } else {
     memory = channelReadable
-      ? { fingerprint: "", postedAt: "", lastAutoPostAt: null, channelReadable }
+      ? {
+          fingerprint: "",
+          postedText: "",
+          postedAt: "",
+          lastAutoPostAt: null,
+          channelReadable,
+          staleMessageIds: channelSummary?.staleMessageIds ?? [],
+        }
       : null;
   }
 
   log.info("roadmap_summary_state_recovered", {
-    hasFingerprint: Boolean(memory?.fingerprint),
+    hasPostedText: Boolean(memory?.postedText),
     channelReadable,
   });
   return memory;
@@ -179,15 +236,38 @@ export function getSummaryPostState(): SummaryPostState | null {
 
 export async function rememberSummaryPost(input: {
   fingerprint: string;
+  postedText: string;
   postedAt: string;
   autoPost: boolean;
 }): Promise<void> {
   const previous = memory;
   memory = {
     fingerprint: input.fingerprint,
+    postedText: input.postedText,
     postedAt: input.postedAt,
     lastAutoPostAt: input.autoPost ? input.postedAt : previous?.lastAutoPostAt ?? null,
     channelReadable: previous?.channelReadable ?? false,
+    staleMessageIds: [],
   };
   await writeStoredState(memory);
+}
+
+export async function deleteStaleRoadmapControls(): Promise<void> {
+  const ids = memory?.staleMessageIds ?? [];
+  if (!config.discordBotToken || ids.length === 0) {
+    return;
+  }
+
+  for (const id of ids) {
+    try {
+      await discordRequest(`/channels/${config.discordChannelId}/messages/${id}`, "DELETE");
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "message delete failed";
+      log.warn("roadmap_summary_stale_control_delete_failed", { reason });
+    }
+  }
+
+  if (memory) {
+    memory = { ...memory, staleMessageIds: [] };
+  }
 }

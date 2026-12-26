@@ -178,7 +178,7 @@ async function publishRoadmapSummary(
     }
 
     await postRoadmapSummary(channelId, false);
-    await editOriginalReply(applicationId, token, "Posted the Trello roadmap link.");
+    await editOriginalReply(applicationId, token, "Posted the current roadmap summary.");
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Discord follow-up failed";
     log.error("roadmap_summary_publish_failed", { reason });

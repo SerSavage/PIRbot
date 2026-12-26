@@ -1,7 +1,8 @@
 import { getRoadmap } from "./cache.js";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { roadmapChannelPost, roadmapFingerprint, summaryComponentId } from "./summary.js";
+import { roadmapChannelPost, roadmapFingerprint } from "./summary.js";
+import type { RoadmapPayload } from "./types.js";
 import {
   getSummaryPostState,
   recoverSummaryPostState,
@@ -10,9 +11,6 @@ import {
 
 const DISCORD_API = "https://discord.com/api/v10";
 const SUPPRESS_EMBEDS = 4;
-const ACTION_ROW = 1;
-const BUTTON = 2;
-const SECONDARY_BUTTON = 2;
 export const SUMMARY_AUTO_POST_COOLDOWN_MS = 5 * 60_000;
 
 let queue: Promise<void> = Promise.resolve();
@@ -27,7 +25,7 @@ function withSummaryLock<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function postChannelMessage(channelId: string, content: string, fingerprint: string): Promise<string> {
+async function postChannelMessage(channelId: string, content: string): Promise<string> {
   const controller = new AbortController();
   const timerHandle = setTimeout(() => controller.abort(), config.discordTimeoutMs);
   try {
@@ -41,20 +39,6 @@ async function postChannelMessage(channelId: string, content: string, fingerprin
         content,
         flags: SUPPRESS_EMBEDS,
         allowed_mentions: { parse: [] },
-        components: [
-          {
-            type: ACTION_ROW,
-            components: [
-              {
-                type: BUTTON,
-                style: SECONDARY_BUTTON,
-                label: "Roadmap",
-                custom_id: summaryComponentId(fingerprint),
-                disabled: true,
-              },
-            ],
-          },
-        ],
       }),
       signal: controller.signal,
     });
@@ -68,22 +52,43 @@ async function postChannelMessage(channelId: string, content: string, fingerprin
   }
 }
 
+async function lastPostStillCurrent(payload: RoadmapPayload): Promise<boolean> {
+  const state = getSummaryPostState();
+  if (!state?.postedAt) {
+    return false;
+  }
+
+  const fingerprint = roadmapFingerprint(payload);
+  if (state.fingerprint) {
+    return state.fingerprint === fingerprint;
+  }
+
+  const activityAt = Date.parse(payload.board.dateLastActivity ?? "");
+  const postedAt = Date.parse(state.postedAt);
+  if (!Number.isFinite(activityAt) || !Number.isFinite(postedAt) || activityAt > postedAt) {
+    return false;
+  }
+
+  await rememberSummaryPost({ fingerprint, postedAt: state.postedAt, autoPost: false });
+  return true;
+}
+
 export async function postRoadmapSummary(channelId: string, autoPost: boolean): Promise<string> {
   return withSummaryLock(async () => {
     await recoverSummaryPostState();
     const payload = await getRoadmap();
     const fingerprint = roadmapFingerprint(payload);
-    const state = getSummaryPostState();
-    if (state?.fingerprint && state.fingerprint === fingerprint && state.postedAt) {
-      return state.postedAt;
+    if (await lastPostStillCurrent(payload)) {
+      return getSummaryPostState()?.postedAt ?? "";
     }
+    const state = getSummaryPostState();
     if (autoPost) {
       const lastAuto = state?.lastAutoPostAt ? Date.parse(state.lastAutoPostAt) : Number.NaN;
       if (Number.isFinite(lastAuto) && Date.now() - lastAuto < SUMMARY_AUTO_POST_COOLDOWN_MS) {
         return state?.postedAt ?? "";
       }
     }
-    const postedAt = await postChannelMessage(channelId, roadmapChannelPost(payload), fingerprint);
+    const postedAt = await postChannelMessage(channelId, roadmapChannelPost(payload));
     await rememberSummaryPost({ fingerprint, postedAt, autoPost });
     log.info("roadmap_summary_posted", { autoPost, channelId, fingerprint });
     return postedAt;
@@ -99,10 +104,8 @@ export async function evaluateManualSummary(): Promise<
     await recoverSummaryPostState();
     try {
       const payload = await getRoadmap();
-      const fingerprint = roadmapFingerprint(payload);
-      const state = getSummaryPostState();
-      if (state?.fingerprint && state.fingerprint === fingerprint && state.postedAt) {
-        return { action: "unchanged", postedAt: state.postedAt };
+      if (await lastPostStillCurrent(payload)) {
+        return { action: "unchanged", postedAt: getSummaryPostState()?.postedAt ?? "" };
       }
       return { action: "post" };
     } catch (error) {
@@ -127,17 +130,16 @@ async function pollSummary(): Promise<void> {
     return;
   }
 
-  let fingerprint: string;
+  let payload: RoadmapPayload;
   try {
-    const payload = await getRoadmap();
-    fingerprint = roadmapFingerprint(payload);
+    payload = await getRoadmap();
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Roadmap unavailable";
     log.warn("roadmap_summary_poll_failed", { reason });
     return;
   }
 
-  if (state.fingerprint && state.fingerprint === fingerprint) {
+  if (await lastPostStillCurrent(payload)) {
     return;
   }
 

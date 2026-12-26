@@ -23,10 +23,6 @@ export function roadmapFingerprint(payload: RoadmapPayload): string {
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
 }
 
-export function summaryComponentId(fingerprint: string): string {
-  return `${SUMMARY_COMPONENT_PREFIX}${fingerprint}`;
-}
-
 export function readSummaryComponentId(customId: string | undefined): string | null {
   if (!customId?.startsWith(SUMMARY_COMPONENT_PREFIX)) {
     return null;
@@ -38,4 +34,9 @@ export function readSummaryComponentId(customId: string | undefined): string | n
 export function readLegacySummaryId(content: string): string | null {
   const match = content.match(/(?:^|\n)Summary id: ([a-f0-9]{16})\s*$/);
   return match?.[1] ?? null;
+}
+
+export function isBoardLinkPost(content: string): boolean {
+  const visible = content.trim();
+  return visible === "https://trello.com/b/jzckf5pd" || visible.startsWith("https://trello.com/b/jzckf5pd/");
 }

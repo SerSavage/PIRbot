@@ -53,13 +53,14 @@ type TrelloBoard = {
   shortLink: string;
   shortUrl?: string;
   url?: string;
+  dateLastActivity?: string;
   lists?: TrelloList[];
   cards?: TrelloCard[];
 };
 
 function trelloUrl(authenticated: boolean): string {
   const params = new URLSearchParams({
-    fields: "id,name,url,shortUrl,shortLink,closed",
+    fields: "id,name,url,shortUrl,shortLink,closed,dateLastActivity",
     lists: "open",
     list_fields: "id,name,closed,pos",
     cards: "visible",
@@ -185,6 +186,7 @@ function mapBoard(board: TrelloBoard): Omit<RoadmapPayload, "fetchedAt" | "stale
         stripCredentialParams(board.shortUrl) ||
         stripCredentialParams(board.url) ||
         "https://trello.com/b/jzckf5pd",
+      dateLastActivity: board.dateLastActivity ?? null,
     },
     lists: mappedLists,
   };

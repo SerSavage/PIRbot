@@ -36,6 +36,7 @@ export type RoadmapPayload = {
     name: string;
     shortLink: string;
     url: string;
+    dateLastActivity: string | null;
   };
   lists: RoadmapList[];
   fetchedAt: string;

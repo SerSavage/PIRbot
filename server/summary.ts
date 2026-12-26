@@ -30,12 +30,18 @@ function cardText(card: RoadmapCard): string {
   return labels ? `• **${title}**\n*${labels}*` : `• **${title}**`;
 }
 
+function isWelcomeCard(card: RoadmapCard): boolean {
+  return /welcome to project icarus/i.test(card.name);
+}
+
 function boardLines(payload: RoadmapPayload): SummaryLine[] {
-  const lines: SummaryLine[] = [
-    { text: heading(payload.board.name) },
-    { text: "" },
-    { text: payload.board.url },
-  ];
+  const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
+  const lines: SummaryLine[] = [{ text: heading(payload.board.name) }, { text: "" }];
+
+  if (welcome) {
+    lines.push({ text: cardText(welcome) });
+  }
+  lines.push({ text: payload.board.url });
 
   if (payload.stale) {
     lines.push({ text: "" });
@@ -44,21 +50,18 @@ function boardLines(payload: RoadmapPayload): SummaryLine[] {
 
   for (const list of payload.lists) {
     const listHeading = heading(list.name);
+    const cards = list.cards.filter((card) => card !== welcome);
     lines.push({ text: "" });
     lines.push({ text: listHeading });
-    lines.push({ text: "", listHeading });
 
-    if (list.cards.length === 0) {
+    if (cards.length === 0) {
       lines.push({ text: "*No cards*", listHeading });
       continue;
     }
 
-    list.cards.forEach((card, index) => {
-      if (index > 0) {
-        lines.push({ text: "", listHeading });
-      }
+    for (const card of cards) {
       lines.push({ text: cardText(card), listHeading });
-    });
+    }
   }
 
   return lines;

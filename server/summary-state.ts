@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { readSummaryId } from "./summary.js";
+import { readLegacySummaryId, readSummaryComponentId } from "./summary.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 
@@ -19,12 +19,30 @@ type StoredState = {
   lastAutoPostAt?: string | null;
 };
 
+type DiscordComponent = {
+  custom_id?: string;
+  components?: DiscordComponent[];
+};
+
 type DiscordMessage = {
   id?: string;
   content?: string;
   timestamp?: string;
   author?: { id?: string; bot?: boolean };
+  components?: DiscordComponent[];
 };
+
+function readMessageFingerprint(message: DiscordMessage): string | null {
+  for (const row of message.components ?? []) {
+    for (const component of row.components ?? []) {
+      const fingerprint = readSummaryComponentId(component.custom_id);
+      if (fingerprint) {
+        return fingerprint;
+      }
+    }
+  }
+  return readLegacySummaryId(message.content ?? "");
+}
 
 let memory: SummaryPostState | null = null;
 let recovered = false;
@@ -92,7 +110,7 @@ async function readLatestChannelSummary(): Promise<{ fingerprint: string; posted
     if (message.author?.id !== botId) {
       continue;
     }
-    const fingerprint = readSummaryId(message.content ?? "");
+    const fingerprint = readMessageFingerprint(message);
     if (!fingerprint || !message.timestamp) {
       continue;
     }

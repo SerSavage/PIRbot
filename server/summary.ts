@@ -1,42 +1,153 @@
 import { createHash } from "node:crypto";
-import type { RoadmapPayload } from "./types.js";
+import type { RoadmapCard, RoadmapPayload } from "./types.js";
 
+export const DISCORD_MESSAGE_LIMIT = 2000;
 const SUMMARY_COMPONENT_PREFIX = "roadmap-summary:";
-const FINGERPRINT_PATTERN = /^[a-f0-9]{16}$/;
 
-export function roadmapChannelPost(payload: RoadmapPayload): string {
-  return payload.board.url;
+export type RoadmapSummarySource =
+  | { kind: "board"; payload: RoadmapPayload }
+  | { kind: "unavailable" };
+
+type SummaryLine = {
+  text: string;
+  listHeading?: string;
+};
+
+function labelText(card: RoadmapCard): string {
+  return card.labels
+    .map((label) => label.name.trim())
+    .filter(Boolean)
+    .join(", ");
+}
+
+function cardText(card: RoadmapCard): string {
+  const title = card.name.trim() || "Untitled card";
+  const labels = labelText(card);
+  return labels ? `• ${title}\n  ${labels}` : `• ${title}`;
+}
+
+function boardLines(payload: RoadmapPayload): SummaryLine[] {
+  const lines: SummaryLine[] = [
+    { text: `**${payload.board.name}**` },
+    { text: "" },
+    { text: payload.board.url },
+  ];
+
+  if (payload.stale) {
+    lines.push({ text: "" });
+    lines.push({ text: "Trello could not be refreshed. Showing the last cached roadmap." });
+  }
+
+  for (const list of payload.lists) {
+    const listHeading = `**${list.name}**`;
+    const countLabel = list.cards.length === 1 ? "1 card" : `${list.cards.length} cards`;
+    lines.push({ text: "" });
+    lines.push({ text: listHeading });
+    lines.push({ text: countLabel, listHeading });
+    lines.push({ text: "", listHeading });
+
+    if (list.cards.length === 0) {
+      lines.push({ text: "No cards", listHeading });
+      continue;
+    }
+
+    for (const card of list.cards) {
+      lines.push({ text: cardText(card), listHeading });
+    }
+  }
+
+  lines.push({ text: "" });
+  lines.push({ text: `Trello board: ${payload.board.url}` });
+  return lines;
+}
+
+function pushChunk(chunks: string[], current: string): string {
+  if (current) {
+    chunks.push(current);
+  }
+  return "";
+}
+
+export function packDiscordMessages(lines: SummaryLine[], limit = DISCORD_MESSAGE_LIMIT): string[] {
+  const chunks: string[] = [];
+  let current = "";
+
+  const startContinuation = (line: SummaryLine): string => {
+    const prefix = line.listHeading ? `${line.listHeading} (continued)` : "";
+    if (!prefix || line.text === line.listHeading) {
+      return line.text;
+    }
+    const combined = `${prefix}\n${line.text}`;
+    return combined.length <= limit ? combined : line.text;
+  };
+
+  for (const line of lines) {
+    const pieces =
+      line.text.length <= limit
+        ? [line.text]
+        : Array.from({ length: Math.ceil(line.text.length / limit) }, (_, index) =>
+            line.text.slice(index * limit, index * limit + limit),
+          );
+
+    for (const piece of pieces) {
+      const candidate = current ? `${current}\n${piece}` : piece;
+      if (candidate.length <= limit) {
+        current = candidate;
+        continue;
+      }
+      current = pushChunk(chunks, current);
+      current = startContinuation({ ...line, text: piece });
+    }
+  }
+
+  pushChunk(chunks, current);
+  return chunks.length > 0
+    ? chunks
+    : ["The Trello roadmap is unavailable right now. No cached board is available."];
+}
+
+export function buildRoadmapSummaryMessages(source: RoadmapSummarySource): string[] {
+  if (source.kind === "unavailable") {
+    return ["The Trello roadmap is unavailable right now. No cached board is available."];
+  }
+  return packDiscordMessages(boardLines(source.payload));
+}
+
+export function summaryPostText(messages: string[]): string {
+  return messages
+    .map((message) => message.replace(/(?:\n+)?Summary id: [a-f0-9]{16}\s*$/u, "").trim())
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function roadmapFingerprint(payload: RoadmapPayload): string {
-  const canonical = {
-    boardName: payload.board.name,
-    boardUrl: payload.board.url,
-    lists: payload.lists.map((list) => ({
-      name: list.name,
-      cards: list.cards.map((card) => ({
-        name: card.name,
-        labels: card.labels.map((label) => label.name),
-      })),
-    })),
-  };
-  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
+  return createHash("sha256")
+    .update(summaryPostText(buildRoadmapSummaryMessages({ kind: "board", payload })))
+    .digest("hex")
+    .slice(0, 16);
 }
 
-export function readSummaryComponentId(customId: string | undefined): string | null {
-  if (!customId?.startsWith(SUMMARY_COMPONENT_PREFIX)) {
-    return null;
-  }
-  const fingerprint = customId.slice(SUMMARY_COMPONENT_PREFIX.length);
-  return FINGERPRINT_PATTERN.test(fingerprint) ? fingerprint : null;
-}
-
-export function readLegacySummaryId(content: string): string | null {
-  const match = content.match(/(?:^|\n)Summary id: ([a-f0-9]{16})\s*$/);
-  return match?.[1] ?? null;
-}
-
-export function isBoardLinkPost(content: string): boolean {
+export function isRoadmapChannelPost(content: string): boolean {
   const visible = content.trim();
-  return visible === "https://trello.com/b/jzckf5pd" || visible.startsWith("https://trello.com/b/jzckf5pd/");
+  if (!visible) {
+    return false;
+  }
+  if (visible.includes("https://trello.com/b/jzckf5pd")) {
+    return true;
+  }
+  if (/Summary id: [a-f0-9]{16}\s*$/u.test(visible)) {
+    return true;
+  }
+  return visible.includes("(continued)");
+}
+
+export function isLegacyRoadmapControl(customId: string | undefined): boolean {
+  return Boolean(customId?.startsWith(SUMMARY_COMPONENT_PREFIX));
+}
+
+export function summaryContainsEveryCard(payload: RoadmapPayload, messages: string[]): boolean {
+  const text = messages.join("\n");
+  return payload.lists.every(
+    (list) => text.includes(list.name) && list.cards.every((card) => text.includes(card.name)),
+  );
 }

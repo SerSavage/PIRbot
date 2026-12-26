@@ -1,9 +1,14 @@
 import { getRoadmap } from "./cache.js";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { roadmapChannelPost, roadmapFingerprint } from "./summary.js";
+import {
+  buildRoadmapSummaryMessages,
+  roadmapFingerprint,
+  summaryPostText,
+} from "./summary.js";
 import type { RoadmapPayload } from "./types.js";
 import {
+  deleteStaleRoadmapControls,
   getSummaryPostState,
   recoverSummaryPostState,
   rememberSummaryPost,
@@ -52,33 +57,30 @@ async function postChannelMessage(channelId: string, content: string): Promise<s
   }
 }
 
+function currentSummary(payload: RoadmapPayload): { messages: string[]; postedText: string; fingerprint: string } {
+  const messages = buildRoadmapSummaryMessages({ kind: "board", payload });
+  return {
+    messages,
+    postedText: summaryPostText(messages),
+    fingerprint: roadmapFingerprint(payload),
+  };
+}
+
 async function lastPostStillCurrent(payload: RoadmapPayload): Promise<boolean> {
   const state = getSummaryPostState();
-  if (!state?.postedAt) {
+  if (!state?.postedText) {
     return false;
   }
-
-  const fingerprint = roadmapFingerprint(payload);
-  if (state.fingerprint) {
-    return state.fingerprint === fingerprint;
-  }
-
-  const activityAt = Date.parse(payload.board.dateLastActivity ?? "");
-  const postedAt = Date.parse(state.postedAt);
-  if (!Number.isFinite(activityAt) || !Number.isFinite(postedAt) || activityAt > postedAt) {
-    return false;
-  }
-
-  await rememberSummaryPost({ fingerprint, postedAt: state.postedAt, autoPost: false });
-  return true;
+  return state.postedText === currentSummary(payload).postedText;
 }
 
 export async function postRoadmapSummary(channelId: string, autoPost: boolean): Promise<string> {
   return withSummaryLock(async () => {
     await recoverSummaryPostState();
     const payload = await getRoadmap();
-    const fingerprint = roadmapFingerprint(payload);
+    const summary = currentSummary(payload);
     if (await lastPostStillCurrent(payload)) {
+      await deleteStaleRoadmapControls();
       return getSummaryPostState()?.postedAt ?? "";
     }
     const state = getSummaryPostState();
@@ -88,9 +90,19 @@ export async function postRoadmapSummary(channelId: string, autoPost: boolean): 
         return state?.postedAt ?? "";
       }
     }
-    const postedAt = await postChannelMessage(channelId, roadmapChannelPost(payload));
-    await rememberSummaryPost({ fingerprint, postedAt, autoPost });
-    log.info("roadmap_summary_posted", { autoPost, channelId, fingerprint });
+
+    let postedAt = new Date().toISOString();
+    for (const content of summary.messages) {
+      postedAt = await postChannelMessage(channelId, content);
+    }
+    await rememberSummaryPost({
+      fingerprint: summary.fingerprint,
+      postedText: summary.postedText,
+      postedAt,
+      autoPost,
+    });
+    await deleteStaleRoadmapControls();
+    log.info("roadmap_summary_posted", { autoPost, channelId, fingerprint: summary.fingerprint });
     return postedAt;
   });
 }
@@ -105,6 +117,7 @@ export async function evaluateManualSummary(): Promise<
     try {
       const payload = await getRoadmap();
       if (await lastPostStillCurrent(payload)) {
+        await deleteStaleRoadmapControls();
         return { action: "unchanged", postedAt: getSummaryPostState()?.postedAt ?? "" };
       }
       return { action: "post" };
@@ -123,7 +136,7 @@ async function pollSummary(): Promise<void> {
 
   await recoverSummaryPostState();
   const state = getSummaryPostState();
-  if (!state?.channelReadable && !state?.fingerprint) {
+  if (!state?.channelReadable && !state?.postedText) {
     log.warn("roadmap_summary_auto_post_skipped", {
       reason: "last summary could not be recovered, so a restart will not post again",
     });
@@ -140,6 +153,7 @@ async function pollSummary(): Promise<void> {
   }
 
   if (await lastPostStillCurrent(payload)) {
+    await deleteStaleRoadmapControls();
     return;
   }
 

@@ -13,7 +13,7 @@ export const GUILD_COMMANDS = [
   },
   {
     name: "roadmap-summary",
-    description: "Post the Trello development roadmap link",
+    description: "Post the current Trello roadmap",
     type: CHAT_INPUT_TYPE,
   },
 ] as const;

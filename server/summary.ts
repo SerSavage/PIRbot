@@ -20,44 +20,50 @@ function labelText(card: RoadmapCard): string {
     .join(", ");
 }
 
+function heading(text: string): string {
+  return `***${text}***`;
+}
+
 function cardText(card: RoadmapCard): string {
   const title = card.name.trim() || "Untitled card";
   const labels = labelText(card);
-  return labels ? `• ${title}\n  ${labels}` : `• ${title}`;
+  return labels ? `• **${title}**\n*${labels}*` : `• **${title}**`;
+}
+
+function isWelcomeCard(card: RoadmapCard): boolean {
+  return /welcome to project icarus/i.test(card.name);
 }
 
 function boardLines(payload: RoadmapPayload): SummaryLine[] {
-  const lines: SummaryLine[] = [
-    { text: `**${payload.board.name}**` },
-    { text: "" },
-    { text: payload.board.url },
-  ];
+  const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
+  const lines: SummaryLine[] = [{ text: heading(payload.board.name) }, { text: "" }];
+
+  if (welcome) {
+    lines.push({ text: cardText(welcome) });
+  }
+  lines.push({ text: payload.board.url });
 
   if (payload.stale) {
     lines.push({ text: "" });
-    lines.push({ text: "Trello could not be refreshed. Showing the last cached roadmap." });
+    lines.push({ text: "*Trello could not be refreshed. Showing the last cached roadmap.*" });
   }
 
   for (const list of payload.lists) {
-    const listHeading = `**${list.name}**`;
-    const countLabel = list.cards.length === 1 ? "1 card" : `${list.cards.length} cards`;
+    const listHeading = heading(list.name);
+    const cards = list.cards.filter((card) => card !== welcome);
     lines.push({ text: "" });
     lines.push({ text: listHeading });
-    lines.push({ text: countLabel, listHeading });
-    lines.push({ text: "", listHeading });
 
-    if (list.cards.length === 0) {
-      lines.push({ text: "No cards", listHeading });
+    if (cards.length === 0) {
+      lines.push({ text: "*No cards*", listHeading });
       continue;
     }
 
-    for (const card of list.cards) {
+    for (const card of cards) {
       lines.push({ text: cardText(card), listHeading });
     }
   }
 
-  lines.push({ text: "" });
-  lines.push({ text: `Trello board: ${payload.board.url}` });
   return lines;
 }
 

@@ -30,30 +30,45 @@ function withSummaryLock<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const MAX_RATE_LIMIT_RETRIES = 5;
+const MAX_RATE_LIMIT_WAIT_MS = 30_000;
+
 async function postChannelMessage(channelId: string, content: string): Promise<string> {
-  const controller = new AbortController();
-  const timerHandle = setTimeout(() => controller.abort(), config.discordTimeoutMs);
-  try {
-    const response = await fetch(`${DISCORD_API}/channels/${channelId}/messages`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bot ${config.discordBotToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        content,
-        flags: SUPPRESS_EMBEDS,
-        allowed_mentions: { parse: [] },
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Discord channel post failed: HTTP ${response.status}`);
+  for (let attempt = 0; ; attempt += 1) {
+    const controller = new AbortController();
+    const timerHandle = setTimeout(() => controller.abort(), config.discordTimeoutMs);
+    let waitMs: number;
+    try {
+      const response = await fetch(`${DISCORD_API}/channels/${channelId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bot ${config.discordBotToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          content,
+          flags: SUPPRESS_EMBEDS,
+          allowed_mentions: { parse: [] },
+        }),
+        signal: controller.signal,
+      });
+      if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+        const limited = (await response.json().catch(() => ({}))) as { retry_after?: number };
+        const seconds = Number(limited.retry_after ?? response.headers.get("retry-after") ?? 1);
+        waitMs = Math.max(250, (Number.isFinite(seconds) ? seconds : 1) * 1000);
+        if (waitMs > MAX_RATE_LIMIT_WAIT_MS) {
+          throw new Error(`Discord channel post failed: HTTP ${response.status}`);
+        }
+      } else if (!response.ok) {
+        throw new Error(`Discord channel post failed: HTTP ${response.status}`);
+      } else {
+        const payload = (await response.json()) as { timestamp?: string };
+        return payload.timestamp ?? new Date().toISOString();
+      }
+    } finally {
+      clearTimeout(timerHandle);
     }
-    const payload = (await response.json()) as { timestamp?: string };
-    return payload.timestamp ?? new Date().toISOString();
-  } finally {
-    clearTimeout(timerHandle);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
 }
 

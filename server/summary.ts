@@ -136,7 +136,10 @@ function isWelcomeCard(card: RoadmapCard): boolean {
 function boardLines(payload: RoadmapPayload, limit = DISCORD_MESSAGE_LIMIT): SummaryLine[] {
   const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
   let title = `${heading(payload.board.name)}\n\n`;
-  const link = `[Roadmap](${TRELLO_BOARD_SHORT_URL})`;
+  // Discord stops parsing a masked link when unmatched "[" characters follow it,
+  // and every ANSI label color code opens with one. The bold wrapper makes
+  // Discord parse the link on its own, apart from the rest of the message.
+  const link = `**[Roadmap](${TRELLO_BOARD_SHORT_URL})**`;
   if (payload.stale) {
     title += "*Trello could not be refreshed. Showing the last cached roadmap.*\n";
   }

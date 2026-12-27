@@ -116,10 +116,11 @@ function truncateDescription(text: string, max: number): string {
   return `${cut.trimEnd()}${TRUNCATION_MARK}`;
 }
 
-function cardText(card: RoadmapCard, budget: number): string {
+function cardText(card: RoadmapCard, budget: number, titleSuffix = ""): string {
   const title = card.name.trim() || "Untitled card";
   const labels = labelText(card);
-  const head = labels ? `• **${title}**\n${labels}` : `• **${title}**`;
+  const titleLine = `• **${title}**${titleSuffix}`;
+  const head = labels ? `${titleLine}\n${labels}` : titleLine;
   const description = readableDescription(card.desc);
   const room = budget - head.length - `\n${FENCE}\n\n${FENCE}`.length;
   if (!description || room <= TRUNCATION_MARK.length) {
@@ -134,14 +135,14 @@ function isWelcomeCard(card: RoadmapCard): boolean {
 
 function boardLines(payload: RoadmapPayload, limit = DISCORD_MESSAGE_LIMIT): SummaryLine[] {
   const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
-  const title = `${heading(payload.board.name)}\n\n`;
-  let link = payload.board.url;
+  let title = `${heading(payload.board.name)}\n\n`;
+  const link = `[Roadmap](${TRELLO_BOARD_SHORT_URL})`;
   if (payload.stale) {
-    link += "\n\n*Trello could not be refreshed. Showing the last cached roadmap.*";
+    title += "*Trello could not be refreshed. Showing the last cached roadmap.*\n";
   }
 
   const header = welcome
-    ? `${title}${link}\n${cardText(welcome, limit - title.length - link.length - 1)}`
+    ? `${title}${cardText(welcome, limit - title.length, ` - ${link}`)}`
     : `${title}${link}`;
   const lines: SummaryLine[] = [{ text: header }];
 

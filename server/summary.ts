@@ -18,11 +18,51 @@ type SummaryLine = {
 const FENCE = "```";
 const TRUNCATION_MARK = "\n…";
 
+const ANSI_ESCAPE = "\u001b";
+const ANSI_RESET = `${ANSI_ESCAPE}[0m`;
+
+// Discord only colors message text inside an ansi code block. These are the
+// basic ANSI foreground colors that every desktop renderer draws.
+const ANSI_LABEL_COLORS = new Map<string, number>([
+  ["red", 31],
+  ["green", 32],
+  ["lime", 32],
+  ["yellow", 33],
+  ["orange", 33],
+  ["blue", 34],
+  ["purple", 35],
+  ["pink", 35],
+  ["sky", 36],
+]);
+
+function ansiLabelColor(color: string | null): number | undefined {
+  const base = (color ?? "").trim().toLowerCase().replace(/_(?:light|dark)$/, "");
+  return ANSI_LABEL_COLORS.get(base);
+}
+
+function codeBlockLabel(name: string): string {
+  return name
+    .replace(/[\u0000-\u001F\u007F]+/g, " ")
+    .replace(/`+/g, "'");
+}
+
 function labelText(card: RoadmapCard): string {
-  return card.labels
-    .map((label) => label.name.trim())
-    .filter(Boolean)
+  const labels = card.labels
+    .map((label) => ({ name: label.name.trim(), color: ansiLabelColor(label.color) }))
+    .filter((label) => label.name);
+  if (labels.length === 0) {
+    return "";
+  }
+  if (labels.every((label) => label.color === undefined)) {
+    return `*${labels.map((label) => label.name).join(", ")}*`;
+  }
+  const line = labels
+    .map(({ name, color }) => {
+      const text = codeBlockLabel(name);
+      return color === undefined ? text : `${ANSI_ESCAPE}[1;${color}m${text}${ANSI_RESET}`;
+    })
     .join(", ");
+  return `${FENCE}ansi\n${line}\n${FENCE}`;
 }
 
 function heading(text: string): string {
@@ -79,7 +119,7 @@ function truncateDescription(text: string, max: number): string {
 function cardText(card: RoadmapCard, budget: number): string {
   const title = card.name.trim() || "Untitled card";
   const labels = labelText(card);
-  const head = labels ? `• **${title}**\n*${labels}*` : `• **${title}**`;
+  const head = labels ? `• **${title}**\n${labels}` : `• **${title}**`;
   const description = readableDescription(card.desc);
   const room = budget - head.length - `\n${FENCE}\n\n${FENCE}`.length;
   if (!description || room <= TRUNCATION_MARK.length) {
@@ -101,7 +141,7 @@ function boardLines(payload: RoadmapPayload, limit = DISCORD_MESSAGE_LIMIT): Sum
   }
 
   const header = welcome
-    ? `${title}${cardText(welcome, limit - title.length - link.length - 1)}\n${link}`
+    ? `${title}${link}\n${cardText(welcome, limit - title.length - link.length - 1)}`
     : `${title}${link}`;
   const lines: SummaryLine[] = [{ text: header }];
 

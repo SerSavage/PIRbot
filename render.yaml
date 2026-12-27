@@ -10,7 +10,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: TRELLO_BOARD_ID
-        value: jzckf5pd
+        value: 6gUStDgE
       - key: DISCORD_GUILD_ID
         value: "1535651561852903516"
       - key: DISCORD_CHANNEL_ID

@@ -101,7 +101,7 @@ export function App() {
   });
   const [roadmap, setRoadmap] = useState<RoadmapPayload | null>(null);
   const [boardUrl, setBoardUrl] = useState(
-    "https://trello.com/b/jzckf5pd/project-icarus-rebirth-development-roadmap",
+    "https://trello.com/b/6gUStDgE/project-icarus-rebirth-development-roadmap",
   );
   const [title, setTitle] = useState("PROJECT ICARUS: REBIRTH – DEVELOPMENT ROADMAP");
   const [loading, setLoading] = useState(false);

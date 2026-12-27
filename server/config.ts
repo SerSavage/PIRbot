@@ -1,4 +1,4 @@
-const ALLOWED_BOARD_SHORTLINK = "jzckf5pd";
+const ALLOWED_BOARD_SHORTLINK = "6gUStDgE";
 
 function read(name: string): string {
   return (process.env[name] ?? "").trim();
@@ -33,6 +33,9 @@ export const config = {
   mediaTimeoutMs: 10_000,
   mediaMaxBytes: 5 * 1024 * 1024,
 };
+
+export const TRELLO_BOARD_SHORT_URL = `https://trello.com/b/${encodeURIComponent(config.trelloBoardId)}`;
+export const TRELLO_BOARD_URL = `${TRELLO_BOARD_SHORT_URL}/project-icarus-rebirth-development-roadmap`;
 
 export const ACTIVITY_TITLE = "PROJECT ICARUS: REBIRTH – DEVELOPMENT ROADMAP";
 

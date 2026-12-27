@@ -1,4 +1,4 @@
-import { config, trelloAuthConfigured } from "./config.js";
+import { TRELLO_BOARD_SHORT_URL, config, trelloAuthConfigured } from "./config.js";
 import { log } from "./log.js";
 import { stripCredentialParams, toClientMediaPath } from "./urls.js";
 import type { RoadmapCard, RoadmapCover, RoadmapList, RoadmapPayload, TrelloLabel } from "./types.js";
@@ -185,7 +185,7 @@ function mapBoard(board: TrelloBoard): Omit<RoadmapPayload, "fetchedAt" | "stale
       url:
         stripCredentialParams(board.shortUrl) ||
         stripCredentialParams(board.url) ||
-        "https://trello.com/b/jzckf5pd",
+        TRELLO_BOARD_SHORT_URL,
       dateLastActivity: board.dateLastActivity ?? null,
     },
     lists: mappedLists,

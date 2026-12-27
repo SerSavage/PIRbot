@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { TRELLO_BOARD_SHORT_URL } from "./config.js";
 import type { RoadmapCard, RoadmapPayload } from "./types.js";
 
 export const DISCORD_MESSAGE_LIMIT = 2000;
@@ -138,7 +139,7 @@ export function isRoadmapChannelPost(content: string): boolean {
   if (!visible) {
     return false;
   }
-  if (visible.includes("https://trello.com/b/jzckf5pd")) {
+  if (visible.includes(TRELLO_BOARD_SHORT_URL)) {
     return true;
   }
   if (/Summary id: [a-f0-9]{16}\s*$/u.test(visible)) {

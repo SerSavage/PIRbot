@@ -5,7 +5,13 @@ import express from "express";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { cacheSnapshot, getLastUpdated, getRoadmap } from "./cache.js";
-import { ACTIVITY_TITLE, config, discordOAuthConfigured, trelloAuthConfigured } from "./config.js";
+import {
+  ACTIVITY_TITLE,
+  TRELLO_BOARD_URL,
+  config,
+  discordOAuthConfigured,
+  trelloAuthConfigured,
+} from "./config.js";
 import { registerGuildCommands } from "./commands.js";
 import { exchangeDiscordCode, handleInteractions } from "./discord.js";
 import { startSummaryWatch } from "./summary-watch.js";
@@ -107,7 +113,7 @@ app.get("/api/config", (_req, res) => {
   res.json({
     discordClientId: config.discordClientId || null,
     title: ACTIVITY_TITLE,
-    boardUrl: "https://trello.com/b/jzckf5pd/project-icarus-rebirth-development-roadmap",
+    boardUrl: TRELLO_BOARD_URL,
   });
 });
 

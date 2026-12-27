@@ -12,7 +12,11 @@ export type RoadmapSummarySource =
 type SummaryLine = {
   text: string;
   listHeading?: string;
+  startsList?: boolean;
 };
+
+const FENCE = "```";
+const TRUNCATION_MARK = "\n…";
 
 function labelText(card: RoadmapCard): string {
   return card.labels
@@ -25,89 +29,137 @@ function heading(text: string): string {
   return `***${text}***`;
 }
 
-function cardText(card: RoadmapCard): string {
+function continuationHeading(listHeading: string): string {
+  return `${listHeading} (continued)`;
+}
+
+// Discord shows code blocks literally, so Trello's markdown markers are removed.
+function readableDescription(raw: string | undefined): string {
+  const text = (raw ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B\uFEFF]/g, "")
+    .replace(/^[ \t]*`{3,}[^\n]*$/gm, "")
+    .replace(/!?\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label: string, url: string) =>
+      !label || label === url ? url : `${label} (${url})`,
+    )
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]{0,3}>[ \t]?/gm, "")
+    .replace(/(?<!\\)\*\*([^\n]+?)(?<!\\)\*\*/g, "$1")
+    .replace(/(^|[^\w\\])__([^\n]+?)(?<!\\)__(?!\w)/g, "$1$2")
+    .replace(/(?<!\\)~~([^\n]+?)(?<!\\)~~/g, "$1")
+    .replace(/(^|[^\w*\\])\*([^\s*](?:[^*\n]*?[^\s*\\])?)\*(?![\w*])/g, "$1$2")
+    .replace(/(^|[^\w\\])_([^\s_](?:[^_\n]*?[^\s_\\])?)_(?!\w)/g, "$1$2")
+    .replace(/(?<![\\`])`([^`\n\\]+)`(?!`)/g, "$1")
+    .replace(/\\([\\`*_{}[\]()#+\-.!>~|])/g, "$1")
+    .replace(/`+/g, "'")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n");
+
+  return text.trim();
+}
+
+function truncateDescription(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  let cut = text.slice(0, max - TRUNCATION_MARK.length);
+  if (/[\uD800-\uDBFF]$/.test(cut)) {
+    cut = cut.slice(0, -1);
+  }
+  const lineBreak = cut.lastIndexOf("\n");
+  const space = cut.lastIndexOf(" ");
+  if (lineBreak > 0 && lineBreak >= cut.length - 200) {
+    cut = cut.slice(0, lineBreak);
+  } else if (space > 0 && space >= cut.length - 40) {
+    cut = cut.slice(0, space);
+  }
+  return `${cut.trimEnd()}${TRUNCATION_MARK}`;
+}
+
+function cardText(card: RoadmapCard, budget: number): string {
   const title = card.name.trim() || "Untitled card";
   const labels = labelText(card);
-  return labels ? `• **${title}**\n*${labels}*` : `• **${title}**`;
+  const head = labels ? `• **${title}**\n*${labels}*` : `• **${title}**`;
+  const description = readableDescription(card.desc);
+  const room = budget - head.length - `\n${FENCE}\n\n${FENCE}`.length;
+  if (!description || room <= TRUNCATION_MARK.length) {
+    return head;
+  }
+  return `${head}\n${FENCE}\n${truncateDescription(description, room)}\n${FENCE}`;
 }
 
 function isWelcomeCard(card: RoadmapCard): boolean {
   return /welcome to project icarus/i.test(card.name);
 }
 
-function boardLines(payload: RoadmapPayload): SummaryLine[] {
+function boardLines(payload: RoadmapPayload, limit = DISCORD_MESSAGE_LIMIT): SummaryLine[] {
   const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
-  const lines: SummaryLine[] = [{ text: heading(payload.board.name) }, { text: "" }];
-
-  if (welcome) {
-    lines.push({ text: cardText(welcome) });
-  }
-  lines.push({ text: payload.board.url });
-
+  const title = `${heading(payload.board.name)}\n\n`;
+  let link = payload.board.url;
   if (payload.stale) {
-    lines.push({ text: "" });
-    lines.push({ text: "*Trello could not be refreshed. Showing the last cached roadmap.*" });
+    link += "\n\n*Trello could not be refreshed. Showing the last cached roadmap.*";
   }
+
+  const header = welcome
+    ? `${title}${cardText(welcome, limit - title.length - link.length - 1)}\n${link}`
+    : `${title}${link}`;
+  const lines: SummaryLine[] = [{ text: header }];
 
   for (const list of payload.lists) {
     const listHeading = heading(list.name);
     const cards = list.cards.filter((card) => card !== welcome);
-    lines.push({ text: "" });
-    lines.push({ text: listHeading });
+    const budget = limit - continuationHeading(listHeading).length - 1;
+    const entries =
+      cards.length === 0 ? ["*No cards*"] : cards.map((card) => cardText(card, budget));
 
-    if (cards.length === 0) {
-      lines.push({ text: "*No cards*", listHeading });
-      continue;
-    }
-
-    for (const card of cards) {
-      lines.push({ text: cardText(card), listHeading });
-    }
+    entries.forEach((entry, index) => {
+      lines.push(
+        index === 0
+          ? { text: `${listHeading}\n${entry}`, listHeading, startsList: true }
+          : { text: entry, listHeading },
+      );
+    });
   }
 
   return lines;
 }
 
-function pushChunk(chunks: string[], current: string): string {
-  if (current) {
-    chunks.push(current);
+function splitOversized(text: string, limit: number): string[] {
+  if (text.length <= limit) {
+    return [text];
   }
-  return "";
+  return Array.from({ length: Math.ceil(text.length / limit) }, (_, index) =>
+    text.slice(index * limit, index * limit + limit),
+  );
 }
 
 export function packDiscordMessages(lines: SummaryLine[], limit = DISCORD_MESSAGE_LIMIT): string[] {
   const chunks: string[] = [];
   let current = "";
 
-  const startContinuation = (line: SummaryLine): string => {
-    const prefix = line.listHeading ? `${line.listHeading} (continued)` : "";
-    if (!prefix || line.text === line.listHeading) {
-      return line.text;
-    }
-    const combined = `${prefix}\n${line.text}`;
-    return combined.length <= limit ? combined : line.text;
-  };
-
   for (const line of lines) {
-    const pieces =
-      line.text.length <= limit
-        ? [line.text]
-        : Array.from({ length: Math.ceil(line.text.length / limit) }, (_, index) =>
-            line.text.slice(index * limit, index * limit + limit),
-          );
-
-    for (const piece of pieces) {
-      const candidate = current ? `${current}\n${piece}` : piece;
+    for (const piece of splitOversized(line.text, limit)) {
+      if (!current) {
+        current = piece;
+        continue;
+      }
+      const candidate = `${current}${line.startsList ? "\n\n" : "\n"}${piece}`;
       if (candidate.length <= limit) {
         current = candidate;
         continue;
       }
-      current = pushChunk(chunks, current);
-      current = startContinuation({ ...line, text: piece });
+      chunks.push(current);
+      const continued =
+        line.listHeading && !line.startsList
+          ? `${continuationHeading(line.listHeading)}\n${piece}`
+          : piece;
+      current = continued.length <= limit ? continued : piece;
     }
   }
 
-  pushChunk(chunks, current);
+  if (current) {
+    chunks.push(current);
+  }
   return chunks.length > 0
     ? chunks
     : ["The Trello roadmap is unavailable right now. No cached board is available."];
@@ -143,6 +195,9 @@ export function isRoadmapChannelPost(content: string): boolean {
     return true;
   }
   if (/Summary id: [a-f0-9]{16}\s*$/u.test(visible)) {
+    return true;
+  }
+  if (/^\*\*\*[^\n]+\*\*\*\n(?:• \*\*|\*No cards\*)/.test(visible)) {
     return true;
   }
   return visible.includes("(continued)");

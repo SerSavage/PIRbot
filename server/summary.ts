@@ -9,14 +9,24 @@ export type RoadmapSummarySource =
   | { kind: "board"; payload: RoadmapPayload }
   | { kind: "unavailable" };
 
+type SummaryCard = {
+  title: string;
+  head: string;
+  description: string;
+};
+
 type SummaryLine = {
   text: string;
   listHeading?: string;
   startsList?: boolean;
+  card?: SummaryCard;
 };
 
 const FENCE = "```";
-const TRUNCATION_MARK = "\n…";
+const BOX_OVERHEAD = `\n${FENCE}\n\n${FENCE}`.length;
+// An oversized card starts in the space left in the current message only when
+// that space can hold a useful part of its description.
+const MIN_DESCRIPTION_START = 400;
 
 const ANSI_ESCAPE = "\u001b";
 const ANSI_RESET = `${ANSI_ESCAPE}[0m`;
@@ -78,7 +88,7 @@ function readableDescription(raw: string | undefined): string {
   const text = (raw ?? "")
     .replace(/\r\n?/g, "\n")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B\uFEFF]/g, "")
-    .replace(/^[ \t]*`{3,}[^\n]*$/gm, "")
+    .replace(/^[ \t]*`{3,}[\w+.-]*[ \t]*$/gm, "")
     .replace(/!?\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label: string, url: string) =>
       !label || label === url ? url : `${label} (${url})`,
     )
@@ -98,42 +108,67 @@ function readableDescription(raw: string | undefined): string {
   return text.trim();
 }
 
-function truncateDescription(text: string, max: number): string {
-  if (text.length <= max) {
-    return text;
-  }
-  let cut = text.slice(0, max - TRUNCATION_MARK.length);
-  if (/[\uD800-\uDBFF]$/.test(cut)) {
-    cut = cut.slice(0, -1);
-  }
-  const lineBreak = cut.lastIndexOf("\n");
-  const space = cut.lastIndexOf(" ");
-  if (lineBreak > 0 && lineBreak >= cut.length - 200) {
-    cut = cut.slice(0, lineBreak);
-  } else if (space > 0 && space >= cut.length - 40) {
-    cut = cut.slice(0, space);
-  }
-  return `${cut.trimEnd()}${TRUNCATION_MARK}`;
+function descriptionBox(text: string): string {
+  return `\n${FENCE}\n${text}\n${FENCE}`;
 }
 
-function cardText(card: RoadmapCard, budget: number, titleSuffix = ""): string {
+// Splits off at most max characters, preferring a paragraph break, then a line
+// break, then a space. Only the whitespace at the split point is consumed.
+function splitDescription(text: string, max: number): [string, string] {
+  const preferred = Math.max(1, Math.floor(max / 2));
+  const paragraph = text.lastIndexOf("\n\n", max);
+  const line = text.lastIndexOf("\n", max);
+  const space = text.lastIndexOf(" ", max);
+
+  let cut = -1;
+  if (paragraph >= Math.max(1, Math.floor(max * 0.7))) {
+    cut = paragraph;
+  } else if (line >= preferred) {
+    cut = line;
+  } else if (space > 0 && space >= max - 200) {
+    cut = space;
+  } else if (line > 0) {
+    cut = line;
+  } else if (space > 0) {
+    cut = space;
+  }
+
+  const part = cut > 0 ? text.slice(0, cut).trimEnd() : "";
+  if (!part) {
+    cut = max;
+    if (cut > 1 && /[\uD800-\uDBFF]/.test(text.charAt(cut - 1))) {
+      cut -= 1;
+    }
+    return [text.slice(0, cut), text.slice(cut)];
+  }
+  let next = cut;
+  const separator = text.charAt(cut);
+  while (text.charAt(next) === separator) {
+    next += 1;
+  }
+  while (text.charAt(next) === "\n") {
+    next += 1;
+  }
+  return [part, text.slice(next)];
+}
+
+function summaryCard(card: RoadmapCard, titleSuffix = ""): SummaryCard {
   const title = card.name.trim() || "Untitled card";
   const labels = labelText(card);
   const titleLine = `• **${title}**${titleSuffix}`;
   const head = labels ? `${titleLine}\n${labels}` : titleLine;
-  const description = readableDescription(card.desc);
-  const room = budget - head.length - `\n${FENCE}\n\n${FENCE}`.length;
-  if (!description || room <= TRUNCATION_MARK.length) {
-    return head;
-  }
-  return `${head}\n${FENCE}\n${truncateDescription(description, room)}\n${FENCE}`;
+  return { title, head, description: readableDescription(card.desc) };
+}
+
+function cardText(card: SummaryCard): string {
+  return card.description ? `${card.head}${descriptionBox(card.description)}` : card.head;
 }
 
 function isWelcomeCard(card: RoadmapCard): boolean {
   return /welcome to project icarus/i.test(card.name);
 }
 
-function boardLines(payload: RoadmapPayload, limit = DISCORD_MESSAGE_LIMIT): SummaryLine[] {
+function boardLines(payload: RoadmapPayload): SummaryLine[] {
   const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
   let title = `${heading(payload.board.name)}\n\n`;
   // Discord stops parsing a masked link when unmatched "[" characters follow it,
@@ -144,23 +179,28 @@ function boardLines(payload: RoadmapPayload, limit = DISCORD_MESSAGE_LIMIT): Sum
     title += "*Trello could not be refreshed. Showing the last cached roadmap.*\n";
   }
 
-  const header = welcome
-    ? `${title}${cardText(welcome, limit - title.length, ` - ${link}`)}`
-    : `${title}${link}`;
-  const lines: SummaryLine[] = [{ text: header }];
+  const lines: SummaryLine[] = [];
+  if (welcome) {
+    const card = summaryCard(welcome, ` - ${link}`);
+    lines.push({ text: `${title}${cardText(card)}`, card });
+  } else {
+    lines.push({ text: `${title}${link}` });
+  }
 
   for (const list of payload.lists) {
     const listHeading = heading(list.name);
     const cards = list.cards.filter((card) => card !== welcome);
-    const budget = limit - continuationHeading(listHeading).length - 1;
-    const entries =
-      cards.length === 0 ? ["*No cards*"] : cards.map((card) => cardText(card, budget));
+    if (cards.length === 0) {
+      lines.push({ text: `${listHeading}\n*No cards*`, listHeading, startsList: true });
+      continue;
+    }
 
-    entries.forEach((entry, index) => {
+    cards.forEach((entry, index) => {
+      const card = summaryCard(entry);
       lines.push(
         index === 0
-          ? { text: `${listHeading}\n${entry}`, listHeading, startsList: true }
-          : { text: entry, listHeading },
+          ? { text: `${listHeading}\n${cardText(card)}`, listHeading, startsList: true, card }
+          : { text: cardText(card), listHeading, card },
       );
     });
   }
@@ -177,33 +217,98 @@ function splitOversized(text: string, limit: number): string[] {
   );
 }
 
+function cardContinuation(card: SummaryCard, listHeading: string | undefined, limit: number): string {
+  const cardHeading = `• **${card.title}** (continued)`;
+  const withList = listHeading ? `${continuationHeading(listHeading)}\n${cardHeading}` : cardHeading;
+  const roomFor = (prefix: string) => limit - prefix.length - BOX_OVERHEAD;
+  if (roomFor(withList) >= MIN_DESCRIPTION_START) {
+    return withList;
+  }
+  if (roomFor(cardHeading) >= MIN_DESCRIPTION_START) {
+    return cardHeading;
+  }
+  return listHeading && roomFor(continuationHeading(listHeading)) >= MIN_DESCRIPTION_START
+    ? continuationHeading(listHeading)
+    : "(continued)";
+}
+
 export function packDiscordMessages(lines: SummaryLine[], limit = DISCORD_MESSAGE_LIMIT): string[] {
   const chunks: string[] = [];
   let current = "";
 
-  for (const line of lines) {
-    for (const piece of splitOversized(line.text, limit)) {
-      if (!current) {
-        current = piece;
-        continue;
-      }
-      const candidate = `${current}${line.startsList ? "\n\n" : "\n"}${piece}`;
-      if (candidate.length <= limit) {
-        current = candidate;
-        continue;
-      }
+  const flush = () => {
+    if (current) {
       chunks.push(current);
-      const continued =
-        line.listHeading && !line.startsList
-          ? `${continuationHeading(line.listHeading)}\n${piece}`
-          : piece;
-      current = continued.length <= limit ? continued : piece;
+      current = "";
     }
+  };
+
+  for (const line of lines) {
+    const separator = current ? (line.startsList ? "\n\n" : "\n") : "";
+    const candidate = `${current}${separator}${line.text}`;
+    if (candidate.length <= limit) {
+      current = candidate;
+      continue;
+    }
+
+    const freshPrefix =
+      line.listHeading && !line.startsList ? `${continuationHeading(line.listHeading)}\n` : "";
+    const fresh = `${freshPrefix}${line.text}`;
+    if (fresh.length <= limit) {
+      flush();
+      current = fresh;
+      continue;
+    }
+
+    const card = line.card;
+    if (!card?.description) {
+      for (const piece of splitOversized(line.text, limit)) {
+        if (!current) {
+          current = piece;
+          continue;
+        }
+        const joined = `${current}${line.startsList ? "\n\n" : "\n"}${piece}`;
+        if (joined.length <= limit) {
+          current = joined;
+          continue;
+        }
+        chunks.push(current);
+        const continued = `${freshPrefix}${piece}`;
+        current = continued.length <= limit ? continued : piece;
+      }
+      continue;
+    }
+
+    // The card is longer than one message, so its description continues in
+    // the following messages, each with its own closed box.
+    const lead = line.text.slice(0, line.text.length - descriptionBox(card.description).length);
+    const roomFor = (prefix: string) => limit - prefix.length - BOX_OVERHEAD;
+    let prefix = `${current}${separator}${lead}`;
+    if (current && roomFor(prefix) < MIN_DESCRIPTION_START) {
+      flush();
+      prefix = `${freshPrefix}${lead}`;
+    }
+    if (roomFor(prefix) < 1 && freshPrefix && prefix === `${freshPrefix}${lead}`) {
+      prefix = lead;
+    }
+
+    let remaining = card.description;
+    const continuation = cardContinuation(card, line.listHeading, limit);
+    if (roomFor(prefix) < 1) {
+      chunks.push(...splitOversized(prefix, limit));
+      prefix = continuation;
+    }
+
+    while (remaining.length > roomFor(prefix)) {
+      const [part, rest] = splitDescription(remaining, roomFor(prefix));
+      chunks.push(`${prefix}${descriptionBox(part)}`);
+      remaining = rest;
+      prefix = continuation;
+    }
+    current = remaining ? `${prefix}${descriptionBox(remaining)}` : "";
   }
 
-  if (current) {
-    chunks.push(current);
-  }
+  flush();
   return chunks.length > 0
     ? chunks
     : ["The Trello roadmap is unavailable right now. No cached board is available."];
@@ -242,6 +347,9 @@ export function isRoadmapChannelPost(content: string): boolean {
     return true;
   }
   if (/^\*\*\*[^\n]+\*\*\*\n(?:• \*\*|\*No cards\*)/.test(visible)) {
+    return true;
+  }
+  if (/^• \*\*[^\n]+\*\* \(continued\)\n```\n/.test(visible)) {
     return true;
   }
   return visible.includes("(continued)");

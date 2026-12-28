@@ -2,9 +2,11 @@ import { getRoadmap } from "./cache.js";
 import { config } from "./config.js";
 import { log } from "./log.js";
 import {
-  buildRoadmapSummaryMessages,
+  buildRoadmapSummaryPosts,
   roadmapFingerprint,
+  roadmapPostCompareText,
   summaryPostText,
+  type RoadmapSummaryPost,
 } from "./summary.js";
 import type { RoadmapPayload } from "./types.js";
 import {
@@ -15,7 +17,6 @@ import {
 } from "./summary-state.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
-const SUPPRESS_EMBEDS = 4;
 export const SUMMARY_AUTO_POST_COOLDOWN_MS = 5 * 60_000;
 
 let queue: Promise<void> = Promise.resolve();
@@ -33,7 +34,7 @@ function withSummaryLock<T>(work: () => Promise<T>): Promise<T> {
 const MAX_RATE_LIMIT_RETRIES = 5;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
-async function postChannelMessage(channelId: string, content: string): Promise<string> {
+async function postChannelMessage(channelId: string, post: RoadmapSummaryPost): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     const controller = new AbortController();
     const timerHandle = setTimeout(() => controller.abort(), config.discordTimeoutMs);
@@ -46,8 +47,8 @@ async function postChannelMessage(channelId: string, content: string): Promise<s
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          content,
-          flags: SUPPRESS_EMBEDS,
+          flags: post.flags,
+          components: post.components,
           allowed_mentions: { parse: [] },
         }),
         signal: controller.signal,
@@ -72,11 +73,15 @@ async function postChannelMessage(channelId: string, content: string): Promise<s
   }
 }
 
-function currentSummary(payload: RoadmapPayload): { messages: string[]; postedText: string; fingerprint: string } {
-  const messages = buildRoadmapSummaryMessages({ kind: "board", payload });
+function currentSummary(payload: RoadmapPayload): {
+  posts: RoadmapSummaryPost[];
+  postedText: string;
+  fingerprint: string;
+} {
+  const posts = buildRoadmapSummaryPosts({ kind: "board", payload });
   return {
-    messages,
-    postedText: summaryPostText(messages),
+    posts,
+    postedText: summaryPostText(posts.map((post) => roadmapPostCompareText(post))),
     fingerprint: roadmapFingerprint(payload),
   };
 }
@@ -107,8 +112,8 @@ export async function postRoadmapSummary(channelId: string, autoPost: boolean): 
     }
 
     let postedAt = new Date().toISOString();
-    for (const content of summary.messages) {
-      postedAt = await postChannelMessage(channelId, content);
+    for (const post of summary.posts) {
+      postedAt = await postChannelMessage(channelId, post);
     }
     await rememberSummaryPost({
       fingerprint: summary.fingerprint,

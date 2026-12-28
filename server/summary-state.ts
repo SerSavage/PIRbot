@@ -2,7 +2,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "./config.js";
 import { log } from "./log.js";
-import { isLegacyRoadmapControl, isRoadmapChannelPost, summaryPostText } from "./summary.js";
+import {
+  flattenDiscordComponents,
+  isLegacyRoadmapControl,
+  isRoadmapChannelPost,
+  summaryPostText,
+} from "./summary.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const SUMMARY_GROUP_WINDOW_MS = 2 * 60_000;
@@ -23,18 +28,18 @@ type StoredState = {
   lastAutoPostAt?: string | null;
 };
 
-type DiscordComponent = {
-  custom_id?: string;
-  components?: DiscordComponent[];
-};
-
 type DiscordMessage = {
   id?: string;
   content?: string;
   timestamp?: string;
   author?: { id?: string; bot?: boolean };
-  components?: DiscordComponent[];
+  components?: unknown[];
 };
+
+function messageText(message: DiscordMessage): string {
+  const componentText = flattenDiscordComponents(message.components);
+  return componentText || (message.content ?? "");
+}
 
 type ChannelSummary = {
   postedText: string;
@@ -50,18 +55,21 @@ function statePath(): string {
 }
 
 function messageHasLegacyControl(message: DiscordMessage): boolean {
-  for (const row of message.components ?? []) {
-    for (const component of row.components ?? []) {
-      if (isLegacyRoadmapControl(component.custom_id)) {
-        return true;
-      }
+  const walk = (component: unknown): boolean => {
+    if (!component || typeof component !== "object") {
+      return false;
     }
-  }
-  return false;
+    const item = component as { custom_id?: string; components?: unknown[] };
+    if (isLegacyRoadmapControl(item.custom_id)) {
+      return true;
+    }
+    return (item.components ?? []).some(walk);
+  };
+  return (message.components ?? []).some(walk);
 }
 
 function isRoadmapBotMessage(message: DiscordMessage): boolean {
-  return isRoadmapChannelPost(message.content ?? "") || messageHasLegacyControl(message);
+  return isRoadmapChannelPost(messageText(message)) || messageHasLegacyControl(message);
 }
 
 async function discordRequest(pathname: string, method = "GET"): Promise<unknown> {
@@ -160,7 +168,7 @@ async function readLatestChannelSummary(): Promise<ChannelSummary | null> {
   const chronological = [...group].reverse();
   const postedAt = chronological[chronological.length - 1]?.timestamp ?? newest?.timestamp ?? "";
   return {
-    postedText: summaryPostText(chronological.map((message) => message.content ?? "")),
+    postedText: summaryPostText(chronological.map((message) => messageText(message))),
     postedAt,
     staleMessageIds,
   };

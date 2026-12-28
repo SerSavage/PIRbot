@@ -1,35 +1,21 @@
 import { createHash } from "node:crypto";
+import { summarizeDescription } from "./card-summary.js";
 import { TRELLO_BOARD_SHORT_URL } from "./config.js";
 import type { RoadmapCard, RoadmapPayload } from "./types.js";
 
 export const DISCORD_MESSAGE_LIMIT = 2000;
+export const DISCORD_COMPONENT_TEXT_LIMIT = 4000;
+export const DISCORD_COMPONENT_LIMIT = 40;
+export const COMPONENTS_V2_FLAG = 1 << 15;
+
 const SUMMARY_COMPONENT_PREFIX = "roadmap-summary:";
-
-export type RoadmapSummarySource =
-  | { kind: "board"; payload: RoadmapPayload }
-  | { kind: "unavailable" };
-
-type SummaryCard = {
-  title: string;
-  head: string;
-  description: string;
-};
-
-type SummaryLine = {
-  text: string;
-  listHeading?: string;
-  startsList?: boolean;
-  card?: SummaryCard;
-};
-
 const FENCE = "```";
-const BOX_OVERHEAD = `\n${FENCE}\n\n${FENCE}`.length;
-// An oversized card starts in the space left in the current message only when
-// that space can hold a useful part of its description.
-const MIN_DESCRIPTION_START = 400;
-
 const ANSI_ESCAPE = "\u001b";
 const ANSI_RESET = `${ANSI_ESCAPE}[0m`;
+
+const TEXT_DISPLAY = 10;
+const MEDIA_GALLERY = 12;
+const CONTAINER = 17;
 
 // Discord only colors message text inside an ansi code block. These are the
 // basic ANSI foreground colors that every desktop renderer draws.
@@ -45,15 +31,88 @@ const ANSI_LABEL_COLORS = new Map<string, number>([
   ["sky", 36],
 ]);
 
+const TRELLO_LABEL_COLORS = new Map<string, number>([
+  ["green", 0x216e4e],
+  ["green_dark", 0x164b35],
+  ["green_light", 0x4bce97],
+  ["yellow", 0x7f5f01],
+  ["yellow_dark", 0x533f04],
+  ["yellow_light", 0xc9a227],
+  ["orange", 0x9e4c00],
+  ["orange_dark", 0x693200],
+  ["orange_light", 0xe07b00],
+  ["red", 0xae2e24],
+  ["red_dark", 0x5d1f1a],
+  ["red_light", 0xe2483d],
+  ["purple", 0x5e4db2],
+  ["purple_dark", 0x352c63],
+  ["purple_light", 0x8270db],
+  ["blue", 0x0055cc],
+  ["blue_dark", 0x09326c],
+  ["blue_light", 0x1d7afc],
+  ["sky", 0x206a83],
+  ["sky_dark", 0x164555],
+  ["sky_light", 0x2b88a8],
+  ["lime", 0x4c6b1f],
+  ["lime_dark", 0x37471f],
+  ["lime_light", 0x6a9a23],
+  ["pink", 0x943d73],
+  ["pink_dark", 0x50253f],
+  ["pink_light", 0xcd519d],
+  ["black", 0x3d474f],
+  ["black_dark", 0x242c33],
+  ["black_light", 0x596773],
+]);
+
+export type RoadmapSummarySource =
+  | { kind: "board"; payload: RoadmapPayload }
+  | { kind: "unavailable" };
+
+export type DiscordTextDisplay = {
+  type: typeof TEXT_DISPLAY;
+  content: string;
+};
+
+export type DiscordMediaGallery = {
+  type: typeof MEDIA_GALLERY;
+  items: Array<{ media: { url: string }; description?: string }>;
+};
+
+export type DiscordContainer = {
+  type: typeof CONTAINER;
+  accent_color?: number;
+  components: Array<DiscordTextDisplay | DiscordMediaGallery>;
+};
+
+export type DiscordComponent = DiscordTextDisplay | DiscordMediaGallery | DiscordContainer;
+
+export type RoadmapSummaryPost = {
+  flags: number;
+  components: DiscordComponent[];
+  text: string;
+};
+
+type CardBlock = {
+  components: DiscordComponent[];
+  text: string;
+  textLength: number;
+  componentCount: number;
+  listHeading?: string;
+  startsList?: boolean;
+};
+
 function ansiLabelColor(color: string | null): number | undefined {
   const base = (color ?? "").trim().toLowerCase().replace(/_(?:light|dark)$/, "");
   return ANSI_LABEL_COLORS.get(base);
 }
 
+function trelloLabelColor(color: string | null): number | undefined {
+  const key = (color ?? "").trim().toLowerCase();
+  return TRELLO_LABEL_COLORS.get(key);
+}
+
 function codeBlockLabel(name: string): string {
-  return name
-    .replace(/[\u0000-\u001F\u007F]+/g, " ")
-    .replace(/`+/g, "'");
+  return name.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/`+/g, "'");
 }
 
 function labelText(card: RoadmapCard): string {
@@ -83,242 +142,288 @@ function continuationHeading(listHeading: string): string {
   return `${listHeading} (continued)`;
 }
 
-// Discord shows code blocks literally, so Trello's markdown markers are removed.
-function readableDescription(raw: string | undefined): string {
-  const text = (raw ?? "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B\uFEFF]/g, "")
-    .replace(/^[ \t]*`{3,}[\w+.-]*[ \t]*$/gm, "")
-    .replace(/!?\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label: string, url: string) =>
-      !label || label === url ? url : `${label} (${url})`,
-    )
-    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
-    .replace(/^[ \t]{0,3}>[ \t]?/gm, "")
-    .replace(/(?<!\\)\*\*([^\n]+?)(?<!\\)\*\*/g, "$1")
-    .replace(/(^|[^\w\\])__([^\n]+?)(?<!\\)__(?!\w)/g, "$1$2")
-    .replace(/(?<!\\)~~([^\n]+?)(?<!\\)~~/g, "$1")
-    .replace(/(^|[^\w*\\])\*([^\s*](?:[^*\n]*?[^\s*\\])?)\*(?![\w*])/g, "$1$2")
-    .replace(/(^|[^\w\\])_([^\s_](?:[^_\n]*?[^\s_\\])?)_(?!\w)/g, "$1$2")
-    .replace(/(?<![\\`])`([^`\n\\]+)`(?!`)/g, "$1")
-    .replace(/\\([\\`*_{}[\]()#+\-.!>~|])/g, "$1")
-    .replace(/`+/g, "'")
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n");
-
-  return text.trim();
+function summaryBox(text: string): string {
+  return `${FENCE}\n${text}\n${FENCE}`;
 }
 
-function descriptionBox(text: string): string {
-  return `\n${FENCE}\n${text}\n${FENCE}`;
-}
-
-// Splits off at most max characters, preferring a paragraph break, then a line
-// break, then a space. Only the whitespace at the split point is consumed.
-function splitDescription(text: string, max: number): [string, string] {
-  const preferred = Math.max(1, Math.floor(max / 2));
-  const paragraph = text.lastIndexOf("\n\n", max);
-  const line = text.lastIndexOf("\n", max);
-  const space = text.lastIndexOf(" ", max);
-
-  let cut = -1;
-  if (paragraph >= Math.max(1, Math.floor(max * 0.7))) {
-    cut = paragraph;
-  } else if (line >= preferred) {
-    cut = line;
-  } else if (space > 0 && space >= max - 200) {
-    cut = space;
-  } else if (line > 0) {
-    cut = line;
-  } else if (space > 0) {
-    cut = space;
+export function discordCoverUrl(card: RoadmapCard): string | null {
+  const imageUrl = card.cover?.imageUrl?.trim() ?? "";
+  if (!imageUrl) {
+    return null;
   }
-
-  const part = cut > 0 ? text.slice(0, cut).trimEnd() : "";
-  if (!part) {
-    cut = max;
-    if (cut > 1 && /[\uD800-\uDBFF]/.test(text.charAt(cut - 1))) {
-      cut -= 1;
+  try {
+    const parsed = new URL(imageUrl, "https://pirbot.local");
+    const src = parsed.searchParams.get("src");
+    if (src?.startsWith("https://")) {
+      return src;
     }
-    return [text.slice(0, cut), text.slice(cut)];
+  } catch {
+    // Fall through to a direct https cover URL.
   }
-  let next = cut;
-  const separator = text.charAt(cut);
-  while (text.charAt(next) === separator) {
-    next += 1;
-  }
-  while (text.charAt(next) === "\n") {
-    next += 1;
-  }
-  return [part, text.slice(next)];
+  return imageUrl.startsWith("https://") ? imageUrl : null;
 }
 
-function summaryCard(card: RoadmapCard, titleSuffix = ""): SummaryCard {
+function cardAccent(card: RoadmapCard): number | undefined {
+  for (const label of card.labels) {
+    if (!label.name.trim()) {
+      continue;
+    }
+    const color = trelloLabelColor(label.color);
+    if (color !== undefined) {
+      return color;
+    }
+  }
+  return undefined;
+}
+
+function textDisplay(content: string): DiscordTextDisplay {
+  return { type: TEXT_DISPLAY, content };
+}
+
+function countComponents(components: DiscordComponent[]): number {
+  let count = 0;
+  for (const component of components) {
+    count += 1;
+    if (component.type === CONTAINER) {
+      count += component.components.length;
+    }
+  }
+  return count;
+}
+
+function textLength(components: DiscordComponent[]): number {
+  let length = 0;
+  const walk = (component: DiscordComponent) => {
+    if (component.type === TEXT_DISPLAY) {
+      length += component.content.length;
+      return;
+    }
+    if (component.type === CONTAINER) {
+      for (const child of component.components) {
+        walk(child);
+      }
+    }
+  };
+  for (const component of components) {
+    walk(component);
+  }
+  return length;
+}
+
+export function flattenDiscordComponents(components: unknown): string {
+  if (!Array.isArray(components)) {
+    return "";
+  }
+  const parts: string[] = [];
+  const walk = (component: unknown) => {
+    if (!component || typeof component !== "object") {
+      return;
+    }
+    const item = component as {
+      type?: number;
+      content?: string;
+      components?: unknown[];
+      items?: Array<{ media?: { url?: string } }>;
+    };
+    if (typeof item.content === "string" && item.content.trim()) {
+      parts.push(item.content);
+    }
+    for (const child of item.components ?? []) {
+      walk(child);
+    }
+  };
+  for (const component of components) {
+    walk(component);
+  }
+  return parts.join("\n").trim();
+}
+
+function cardBlock(card: RoadmapCard, titleSuffix = ""): CardBlock {
   const title = card.name.trim() || "Untitled card";
   const labels = labelText(card);
+  const summary = summarizeDescription(card.desc);
+  const imageUrl = discordCoverUrl(card);
   const titleLine = `• **${title}**${titleSuffix}`;
-  const head = labels ? `${titleLine}\n${labels}` : titleLine;
-  return { title, head, description: readableDescription(card.desc) };
-}
+  const children: Array<DiscordTextDisplay | DiscordMediaGallery> = [textDisplay(titleLine)];
+  if (labels) {
+    children.push(textDisplay(labels));
+  }
+  if (imageUrl) {
+    children.push({
+      type: MEDIA_GALLERY,
+      items: [{ media: { url: imageUrl }, description: title }],
+    });
+  }
+  if (summary) {
+    children.push(textDisplay(summaryBox(summary)));
+  }
 
-function cardText(card: SummaryCard): string {
-  return card.description ? `${card.head}${descriptionBox(card.description)}` : card.head;
+  const container: DiscordContainer = {
+    type: CONTAINER,
+    components: children,
+  };
+  const accent = cardAccent(card);
+  if (accent !== undefined) {
+    container.accent_color = accent;
+  }
+
+  const text = [titleLine, labels, summary ? summaryBox(summary) : ""].filter(Boolean).join("\n");
+  return {
+    components: [container],
+    text,
+    textLength: textLength([container]),
+    componentCount: countComponents([container]),
+  };
 }
 
 function isWelcomeCard(card: RoadmapCard): boolean {
   return /welcome to project icarus/i.test(card.name);
 }
 
-function boardLines(payload: RoadmapPayload): SummaryLine[] {
+function boardBlocks(payload: RoadmapPayload): CardBlock[] {
   const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
-  let title = `${heading(payload.board.name)}\n\n`;
-  // Discord stops parsing a masked link when unmatched "[" characters follow it,
-  // and every ANSI label color code opens with one. The bold wrapper makes
-  // Discord parse the link on its own, apart from the rest of the message.
   const link = `**[Roadmap](${TRELLO_BOARD_SHORT_URL})**`;
+  const blocks: CardBlock[] = [];
+
+  let title = heading(payload.board.name);
   if (payload.stale) {
-    title += "*Trello could not be refreshed. Showing the last cached roadmap.*\n";
+    title += "\n*Trello could not be refreshed. Showing the last cached roadmap.*";
   }
 
-  const lines: SummaryLine[] = [];
   if (welcome) {
-    const card = summaryCard(welcome, ` - ${link}`);
-    lines.push({ text: `${title}${cardText(card)}`, card });
+    const card = cardBlock(welcome, ` - ${link}`);
+    blocks.push({
+      components: [textDisplay(title), ...card.components],
+      text: `${title}\n\n${card.text}`,
+      textLength: title.length + card.textLength,
+      componentCount: 1 + card.componentCount,
+    });
   } else {
-    lines.push({ text: `${title}${link}` });
+    const content = `${title}\n\n${link}`;
+    blocks.push({
+      components: [textDisplay(content)],
+      text: content,
+      textLength: content.length,
+      componentCount: 1,
+    });
   }
 
   for (const list of payload.lists) {
     const listHeading = heading(list.name);
     const cards = list.cards.filter((card) => card !== welcome);
     if (cards.length === 0) {
-      lines.push({ text: `${listHeading}\n*No cards*`, listHeading, startsList: true });
+      const content = `${listHeading}\n*No cards*`;
+      blocks.push({
+        components: [textDisplay(content)],
+        text: content,
+        textLength: content.length,
+        componentCount: 1,
+        listHeading,
+        startsList: true,
+      });
       continue;
     }
 
     cards.forEach((entry, index) => {
-      const card = summaryCard(entry);
-      lines.push(
-        index === 0
-          ? { text: `${listHeading}\n${cardText(card)}`, listHeading, startsList: true, card }
-          : { text: cardText(card), listHeading, card },
-      );
+      const card = cardBlock(entry);
+      if (index === 0) {
+        blocks.push({
+          components: [textDisplay(listHeading), ...card.components],
+          text: `${listHeading}\n${card.text}`,
+          textLength: listHeading.length + card.textLength,
+          componentCount: 1 + card.componentCount,
+          listHeading,
+          startsList: true,
+        });
+        return;
+      }
+      blocks.push({ ...card, listHeading });
     });
   }
 
-  return lines;
+  return blocks;
 }
 
-function splitOversized(text: string, limit: number): string[] {
-  if (text.length <= limit) {
-    return [text];
-  }
-  return Array.from({ length: Math.ceil(text.length / limit) }, (_, index) =>
-    text.slice(index * limit, index * limit + limit),
-  );
+function postFrom(components: DiscordComponent[], text: string): RoadmapSummaryPost {
+  return {
+    flags: COMPONENTS_V2_FLAG,
+    components,
+    text: text.trim(),
+  };
 }
 
-function cardContinuation(card: SummaryCard, listHeading: string | undefined, limit: number): string {
-  const cardHeading = `• **${card.title}** (continued)`;
-  const withList = listHeading ? `${continuationHeading(listHeading)}\n${cardHeading}` : cardHeading;
-  const roomFor = (prefix: string) => limit - prefix.length - BOX_OVERHEAD;
-  if (roomFor(withList) >= MIN_DESCRIPTION_START) {
-    return withList;
-  }
-  if (roomFor(cardHeading) >= MIN_DESCRIPTION_START) {
-    return cardHeading;
-  }
-  return listHeading && roomFor(continuationHeading(listHeading)) >= MIN_DESCRIPTION_START
-    ? continuationHeading(listHeading)
-    : "(continued)";
-}
-
-export function packDiscordMessages(lines: SummaryLine[], limit = DISCORD_MESSAGE_LIMIT): string[] {
-  const chunks: string[] = [];
-  let current = "";
+export function packRoadmapPosts(blocks: CardBlock[]): RoadmapSummaryPost[] {
+  const posts: RoadmapSummaryPost[] = [];
+  let components: DiscordComponent[] = [];
+  let texts: string[] = [];
+  let chars = 0;
+  let count = 0;
 
   const flush = () => {
-    if (current) {
-      chunks.push(current);
-      current = "";
+    if (components.length > 0) {
+      posts.push(postFrom(components, texts.join("\n\n")));
     }
+    components = [];
+    texts = [];
+    chars = 0;
+    count = 0;
   };
 
-  for (const line of lines) {
-    const separator = current ? (line.startsList ? "\n\n" : "\n") : "";
-    const candidate = `${current}${separator}${line.text}`;
-    if (candidate.length <= limit) {
-      current = candidate;
-      continue;
-    }
+  for (const block of blocks) {
+    const needsContinue = Boolean(block.listHeading && !block.startsList && components.length === 0);
+    const prefix = needsContinue && block.listHeading ? continuationHeading(block.listHeading) : "";
+    const extraComponents = prefix ? 1 : 0;
+    const extraChars = prefix.length;
+    const nextChars = chars + extraChars + block.textLength;
+    const nextCount = count + extraComponents + block.componentCount;
 
-    const freshPrefix =
-      line.listHeading && !line.startsList ? `${continuationHeading(line.listHeading)}\n` : "";
-    const fresh = `${freshPrefix}${line.text}`;
-    if (fresh.length <= limit) {
+    if (
+      components.length > 0 &&
+      (nextChars > DISCORD_COMPONENT_TEXT_LIMIT || nextCount > DISCORD_COMPONENT_LIMIT)
+    ) {
       flush();
-      current = fresh;
-      continue;
     }
 
-    const card = line.card;
-    if (!card?.description) {
-      for (const piece of splitOversized(line.text, limit)) {
-        if (!current) {
-          current = piece;
-          continue;
-        }
-        const joined = `${current}${line.startsList ? "\n\n" : "\n"}${piece}`;
-        if (joined.length <= limit) {
-          current = joined;
-          continue;
-        }
-        chunks.push(current);
-        const continued = `${freshPrefix}${piece}`;
-        current = continued.length <= limit ? continued : piece;
-      }
-      continue;
+    const continued = Boolean(block.listHeading && !block.startsList && components.length === 0);
+    if (continued && block.listHeading) {
+      const headingText = continuationHeading(block.listHeading);
+      components.push(textDisplay(headingText));
+      texts.push(headingText);
+      chars += headingText.length;
+      count += 1;
     }
 
-    // The card is longer than one message, so its description continues in
-    // the following messages, each with its own closed box.
-    const lead = line.text.slice(0, line.text.length - descriptionBox(card.description).length);
-    const roomFor = (prefix: string) => limit - prefix.length - BOX_OVERHEAD;
-    let prefix = `${current}${separator}${lead}`;
-    if (current && roomFor(prefix) < MIN_DESCRIPTION_START) {
-      flush();
-      prefix = `${freshPrefix}${lead}`;
-    }
-    if (roomFor(prefix) < 1 && freshPrefix && prefix === `${freshPrefix}${lead}`) {
-      prefix = lead;
-    }
-
-    let remaining = card.description;
-    const continuation = cardContinuation(card, line.listHeading, limit);
-    if (roomFor(prefix) < 1) {
-      chunks.push(...splitOversized(prefix, limit));
-      prefix = continuation;
-    }
-
-    while (remaining.length > roomFor(prefix)) {
-      const [part, rest] = splitDescription(remaining, roomFor(prefix));
-      chunks.push(`${prefix}${descriptionBox(part)}`);
-      remaining = rest;
-      prefix = continuation;
-    }
-    current = remaining ? `${prefix}${descriptionBox(remaining)}` : "";
+    components.push(...block.components);
+    texts.push(block.text);
+    chars += block.textLength;
+    count += block.componentCount;
   }
 
   flush();
-  return chunks.length > 0
-    ? chunks
-    : ["The Trello roadmap is unavailable right now. No cached board is available."];
+  return posts.length > 0
+    ? posts
+    : [
+        postFrom(
+          [textDisplay("The Trello roadmap is unavailable right now. No cached board is available.")],
+          "The Trello roadmap is unavailable right now. No cached board is available.",
+        ),
+      ];
+}
+
+export function buildRoadmapSummaryPosts(source: RoadmapSummarySource): RoadmapSummaryPost[] {
+  if (source.kind === "unavailable") {
+    const text = "The Trello roadmap is unavailable right now. No cached board is available.";
+    return [postFrom([textDisplay(text)], text)];
+  }
+  return packRoadmapPosts(boardBlocks(source.payload));
+}
+
+export function roadmapPostCompareText(post: RoadmapSummaryPost): string {
+  return flattenDiscordComponents(post.components) || post.text;
 }
 
 export function buildRoadmapSummaryMessages(source: RoadmapSummarySource): string[] {
-  if (source.kind === "unavailable") {
-    return ["The Trello roadmap is unavailable right now. No cached board is available."];
-  }
-  return packDiscordMessages(boardLines(source.payload));
+  return buildRoadmapSummaryPosts(source).map((post) => roadmapPostCompareText(post));
 }
 
 export function summaryPostText(messages: string[]): string {
@@ -364,4 +469,8 @@ export function summaryContainsEveryCard(payload: RoadmapPayload, messages: stri
   return payload.lists.every(
     (list) => text.includes(list.name) && list.cards.every((card) => text.includes(card.name)),
   );
+}
+
+export function previewDiscordText(text: string): string {
+  return text.replace(/\u001b\[(?:0|1;\d+)m/g, "");
 }

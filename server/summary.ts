@@ -115,23 +115,19 @@ function codeBlockLabel(name: string): string {
   return name.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/`+/g, "'");
 }
 
-function labelText(card: RoadmapCard): string {
-  const labels = card.labels
+function labelBox(name: string, color: number | undefined): string {
+  const text = codeBlockLabel(name);
+  if (color === undefined) {
+    return `${FENCE}\n${text}\n${FENCE}`;
+  }
+  return `${FENCE}ansi\n${ANSI_ESCAPE}[1;${color}m${text}${ANSI_RESET}\n${FENCE}`;
+}
+
+function labelTexts(card: RoadmapCard): string[] {
+  return card.labels
     .map((label) => ({ name: label.name.trim(), color: ansiLabelColor(label.color) }))
-    .filter((label) => label.name);
-  if (labels.length === 0) {
-    return "";
-  }
-  if (labels.every((label) => label.color === undefined)) {
-    return `*${labels.map((label) => label.name).join(", ")}*`;
-  }
-  const line = labels
-    .map(({ name, color }) => {
-      const text = codeBlockLabel(name);
-      return color === undefined ? text : `${ANSI_ESCAPE}[1;${color}m${text}${ANSI_RESET}`;
-    })
-    .join(", ");
-  return `${FENCE}ansi\n${line}\n${FENCE}`;
+    .filter((label) => label.name)
+    .map((label) => labelBox(label.name, label.color));
 }
 
 function heading(text: string): string {
@@ -240,13 +236,13 @@ export function flattenDiscordComponents(components: unknown): string {
 
 function cardBlock(card: RoadmapCard, titleSuffix = ""): CardBlock {
   const title = card.name.trim() || "Untitled card";
-  const labels = labelText(card);
+  const labels = labelTexts(card);
   const summary = summarizeDescription(card.desc);
   const imageUrl = discordCoverUrl(card);
   const titleLine = `• **${title}**${titleSuffix}`;
   const children: Array<DiscordTextDisplay | DiscordMediaGallery> = [textDisplay(titleLine)];
-  if (labels) {
-    children.push(textDisplay(labels));
+  for (const label of labels) {
+    children.push(textDisplay(label));
   }
   if (imageUrl) {
     children.push({
@@ -267,7 +263,7 @@ function cardBlock(card: RoadmapCard, titleSuffix = ""): CardBlock {
     container.accent_color = accent;
   }
 
-  const text = [titleLine, labels, summary ? summaryBox(summary) : ""].filter(Boolean).join("\n");
+  const text = [titleLine, ...labels, summary ? summaryBox(summary) : ""].filter(Boolean).join("\n");
   return {
     components: [container],
     text,

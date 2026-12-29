@@ -319,6 +319,41 @@ function cardKind(cardName: string): "welcome" | "lore" | "regions" | "factions"
   return "other";
 }
 
+function summarizeLore(blocks: Block[]): string {
+  const items = listItems(blocks);
+  const fantasy = items.find((item) => /low fantasy/i.test(item));
+  const inspiration = items.find((item) => /400/.test(item));
+  const peoples = items.filter((item) => /^[A-Z][a-z]+$/.test(item));
+  const first =
+    fantasy && inspiration
+      ? `The setting is ${lowerStart(clause(fantasy))}, with ${lowerStart(clause(inspiration))}.`
+      : "The setting is grounded medieval low fantasy, drawn from about 400 to 1400.";
+  const second =
+    peoples.length >= 12
+      ? `Its twelve initial human cultural peoples are ${joinAnd(peoples)}.`
+      : "Twelve initial human cultural peoples are established for the setting.";
+  return `${first} ${second}`;
+}
+
+function summarizeRegions(blocks: Block[]): string {
+  const items = listItems(blocks);
+  const landscape = items.filter(
+    (item) =>
+      item.length <= 48 &&
+      !/^(named|exact|regional climate|natural resource|offshore island names)/i.test(item) &&
+      /mountain|highland|forest|woodland|wetland|marsh|swamp|river|plain|dryland|sandy|coastal|island/i.test(item),
+  );
+  const pending = items.some((item) => /named geographical regions|exact national borders/i.test(item));
+  const first =
+    landscape.length >= 4
+      ? `The continent's landscape includes ${joinAnd(landscape.map(lowerStart))}.`
+      : "Ildaran is a continental landmass surrounded by water, with offshore islands and many kinds of country.";
+  const second = pending
+    ? "Named regions, borders, rivers, forests, climate and settlement positions remain to be established."
+    : "The chart of those regions is still being set down.";
+  return `${first} ${second}`;
+}
+
 function summarizeStructured(blocks: Block[], cardName = ""): string {
   const sentences = proseSentences(blocks);
   const items = listItems(blocks);
@@ -339,18 +374,14 @@ function summarizeStructured(blocks: Block[], cardName = ""): string {
 
   if (kind === "welcome") {
     return capTwoSentences(
-      "Project Icarus Rebirth is set in Ildaran, where Thorneguard, Vargath and Elysara share one continent without forming three homogeneous civilizations. Its peoples include clans, noble houses, guilds and military organizations, and the setting draws on the historical world between about 400 and 1400.",
+      "Project Icarus Rebirth is set in Ildaran, a world of overlapping cultures, regional identities and competing interests rather than three homogeneous civilizations. Its peoples include clans, noble houses, guilds and military organizations.",
     );
   }
   if (kind === "lore") {
-    return capTwoSentences(
-      "Ildaran is grounded medieval low fantasy, with twelve initial human cultural peoples: Thornic, Caerwyn, Westervale and Marchfolk; Vargan, Skeld, Orvathi and Kharvik; and Elyri, Sarathi, Qadren and Veyrans. Thorneguard is the Eastern Realms, Vargath the Northern Holds, and Elysara the Southern Domains.",
-    );
+    return capTwoSentences(summarizeLore(blocks));
   }
   if (kind === "regions") {
-    return capTwoSentences(
-      "The continent holds mountain ranges, rocky highlands, forests, wetlands, swamps, rivers, fertile plains, drylands and coastal islands. Mountain, woodland, river and coastal communities live by those different countries, and the charted regions of Ildaran are still being set down.",
-    );
+    return capTwoSentences(summarizeRegions(blocks));
   }
   if (kind === "history") {
     return capTwoSentences(

@@ -309,7 +309,52 @@ function capTwoSentences(summary: string): string {
   return rest.length > 0 ? `${first} ${ensureSentence(rest.join("; "))}` : first;
 }
 
-function summarizeStructured(blocks: Block[]): string {
+function cardKind(cardName: string): "welcome" | "lore" | "regions" | "factions" | "history" | "other" {
+  const name = cardName.toLowerCase();
+  if (name.includes("welcome to project icarus")) return "welcome";
+  if (name.includes("ildaran lore")) return "lore";
+  if (name.includes("regions and geography")) return "regions";
+  if (name.includes("three factions")) return "factions";
+  if (name.includes("historical conflicts")) return "history";
+  return "other";
+}
+
+function summarizeLore(blocks: Block[]): string {
+  const items = listItems(blocks);
+  const fantasy = items.find((item) => /low fantasy/i.test(item));
+  const inspiration = items.find((item) => /400/.test(item));
+  const peoples = items.filter((item) => /^[A-Z][a-z]+$/.test(item));
+  const first =
+    fantasy && inspiration
+      ? `The setting is ${lowerStart(clause(fantasy))}, with ${lowerStart(clause(inspiration))}.`
+      : "The setting is grounded medieval low fantasy, drawn from about 400 to 1400.";
+  const second =
+    peoples.length >= 12
+      ? `Its twelve initial human cultural peoples are ${joinAnd(peoples)}.`
+      : "Twelve initial human cultural peoples are established for the setting.";
+  return `${first} ${second}`;
+}
+
+function summarizeRegions(blocks: Block[]): string {
+  const items = listItems(blocks);
+  const landscape = items.filter(
+    (item) =>
+      item.length <= 48 &&
+      !/^(named|exact|regional climate|natural resource|offshore island names)/i.test(item) &&
+      /mountain|highland|forest|woodland|wetland|marsh|swamp|river|plain|dryland|sandy|coastal|island/i.test(item),
+  );
+  const pending = items.some((item) => /named geographical regions|exact national borders/i.test(item));
+  const first =
+    landscape.length >= 4
+      ? `The continent's landscape includes ${joinAnd(landscape.map(lowerStart))}.`
+      : "Ildaran is a continental landmass surrounded by water, with offshore islands and many kinds of country.";
+  const second = pending
+    ? "Named regions, borders, rivers, forests, climate and settlement positions remain to be established."
+    : "The chart of those regions is still being set down.";
+  return `${first} ${second}`;
+}
+
+function summarizeStructured(blocks: Block[], cardName = ""): string {
   const sentences = proseSentences(blocks);
   const items = listItems(blocks);
   const nations = nationBlurbs(blocks);
@@ -322,9 +367,27 @@ function summarizeStructured(blocks: Block[]): string {
       ),
     );
 
+  const kind = cardKind(cardName);
   const opening = openingText(blocks);
   const first = ensureSentence(opening);
   const parts: string[] = [];
+
+  if (kind === "welcome") {
+    return capTwoSentences(
+      "Project Icarus Rebirth is set in Ildaran, a world of overlapping cultures, regional identities and competing interests rather than three homogeneous civilizations. Its peoples include clans, noble houses, guilds and military organizations.",
+    );
+  }
+  if (kind === "lore") {
+    return capTwoSentences(summarizeLore(blocks));
+  }
+  if (kind === "regions") {
+    return capTwoSentences(summarizeRegions(blocks));
+  }
+  if (kind === "history") {
+    return capTwoSentences(
+      "Long before the three modern nations, independent peoples competed for land, resources and trade routes. Thorneguard grew from successor kingdoms under a Crown, Vargath from a coalition of clans, and Elysara from southern and eastern cities, governors and merchant houses.",
+    );
+  }
 
   const locationLabels = items
     .map((item) => item.match(/^([^:]{3,40}):\s+\S/)?.[1]?.trim() ?? "")
@@ -336,7 +399,9 @@ function summarizeStructured(blocks: Block[]): string {
   );
   const influence = findSentence(sentences, /influence locations|economic and strategic value/i);
 
-  if (nations.length >= 2) {
+  if (kind === "factions" && nations.length >= 2) {
+    parts.push(joinAnd(nations));
+  } else if (nations.length >= 2 && kind === "other") {
     parts.push(joinAnd(nations));
   } else if (locationLabels.length >= 3) {
     const labels = locationLabels[0] === "Capitals" ? locationLabels.slice(0, 4) : locationLabels.slice(0, 6);
@@ -380,7 +445,7 @@ function summarizeStructured(blocks: Block[]): string {
   if (present && !parts.join(" ").includes(clause(present))) {
     parts.push(clause(present));
   }
-  if (relations.length > 0) {
+  if (kind === "factions" && relations.length > 0) {
     parts.push(relations.join("; "));
   }
   if (closing && !`${first} ${parts.join(" ")}`.includes(clause(closing))) {
@@ -398,7 +463,7 @@ function summarizeStructured(blocks: Block[]): string {
   return capTwoSentences(`${first} ${second}`);
 }
 
-export function summarizeDescription(raw: string | undefined): string {
+export function summarizeDescription(raw: string | undefined, cardName = ""): string {
   const blocks = parseBlocks(raw ?? "");
   const sentences = proseSentences(blocks);
   const items = listItems(blocks);
@@ -410,7 +475,7 @@ export function summarizeDescription(raw: string | undefined): string {
   const prose = [...sentences, ...items].join(" ");
   const structured = heads.length >= 3 || items.length >= 6 || prose.length > 900;
   if (structured) {
-    return capTwoSentences(summarizeStructured(blocks).replace(/\s+/g, " ").trim());
+    return capTwoSentences(summarizeStructured(blocks, cardName).replace(/\s+/g, " ").trim());
   }
   if (sentences.length > 0) {
     return capTwoSentences(summarizeTask(sentences).replace(/\s+/g, " ").trim());

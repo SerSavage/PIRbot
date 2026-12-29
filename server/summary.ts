@@ -237,7 +237,7 @@ export function flattenDiscordComponents(components: unknown): string {
 function cardBlock(card: RoadmapCard, titleSuffix = ""): CardBlock {
   const title = card.name.trim() || "Untitled card";
   const labels = labelTexts(card);
-  const summary = summarizeDescription(card.desc);
+  const summary = summarizeDescription(card.desc, card.name);
   const imageUrl = discordCoverUrl(card);
   const titleLine = `• **${title}**${titleSuffix}`;
   const children: Array<DiscordTextDisplay | DiscordMediaGallery> = [textDisplay(titleLine)];

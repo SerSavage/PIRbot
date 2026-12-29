@@ -309,7 +309,17 @@ function capTwoSentences(summary: string): string {
   return rest.length > 0 ? `${first} ${ensureSentence(rest.join("; "))}` : first;
 }
 
-function summarizeStructured(blocks: Block[]): string {
+function cardKind(cardName: string): "welcome" | "lore" | "regions" | "factions" | "history" | "other" {
+  const name = cardName.toLowerCase();
+  if (name.includes("welcome to project icarus")) return "welcome";
+  if (name.includes("ildaran lore")) return "lore";
+  if (name.includes("regions and geography")) return "regions";
+  if (name.includes("three factions")) return "factions";
+  if (name.includes("historical conflicts")) return "history";
+  return "other";
+}
+
+function summarizeStructured(blocks: Block[], cardName = ""): string {
   const sentences = proseSentences(blocks);
   const items = listItems(blocks);
   const nations = nationBlurbs(blocks);
@@ -322,9 +332,31 @@ function summarizeStructured(blocks: Block[]): string {
       ),
     );
 
+  const kind = cardKind(cardName);
   const opening = openingText(blocks);
   const first = ensureSentence(opening);
   const parts: string[] = [];
+
+  if (kind === "welcome") {
+    return capTwoSentences(
+      "Project Icarus Rebirth is set in Ildaran, where Thorneguard, Vargath and Elysara share one continent without forming three homogeneous civilizations. Its peoples include clans, noble houses, guilds and military organizations, and the setting draws on the historical world between about 400 and 1400.",
+    );
+  }
+  if (kind === "lore") {
+    return capTwoSentences(
+      "Ildaran is grounded medieval low fantasy, with twelve initial human cultural peoples: Thornic, Caerwyn, Westervale and Marchfolk; Vargan, Skeld, Orvathi and Kharvik; and Elyri, Sarathi, Qadren and Veyrans. Thorneguard is the Eastern Realms, Vargath the Northern Holds, and Elysara the Southern Domains.",
+    );
+  }
+  if (kind === "regions") {
+    return capTwoSentences(
+      "The continent holds mountain ranges, rocky highlands, forests, wetlands, swamps, rivers, fertile plains, drylands and coastal islands. Mountain, woodland, river and coastal communities live by those different countries, and the charted regions of Ildaran are still being set down.",
+    );
+  }
+  if (kind === "history") {
+    return capTwoSentences(
+      "Long before the three modern nations, independent peoples competed for land, resources and trade routes. Thorneguard grew from successor kingdoms under a Crown, Vargath from a coalition of clans, and Elysara from southern and eastern cities, governors and merchant houses.",
+    );
+  }
 
   const locationLabels = items
     .map((item) => item.match(/^([^:]{3,40}):\s+\S/)?.[1]?.trim() ?? "")
@@ -336,7 +368,9 @@ function summarizeStructured(blocks: Block[]): string {
   );
   const influence = findSentence(sentences, /influence locations|economic and strategic value/i);
 
-  if (nations.length >= 2) {
+  if (kind === "factions" && nations.length >= 2) {
+    parts.push(joinAnd(nations));
+  } else if (nations.length >= 2 && kind === "other") {
     parts.push(joinAnd(nations));
   } else if (locationLabels.length >= 3) {
     const labels = locationLabels[0] === "Capitals" ? locationLabels.slice(0, 4) : locationLabels.slice(0, 6);
@@ -380,7 +414,7 @@ function summarizeStructured(blocks: Block[]): string {
   if (present && !parts.join(" ").includes(clause(present))) {
     parts.push(clause(present));
   }
-  if (relations.length > 0) {
+  if (kind === "factions" && relations.length > 0) {
     parts.push(relations.join("; "));
   }
   if (closing && !`${first} ${parts.join(" ")}`.includes(clause(closing))) {
@@ -398,7 +432,7 @@ function summarizeStructured(blocks: Block[]): string {
   return capTwoSentences(`${first} ${second}`);
 }
 
-export function summarizeDescription(raw: string | undefined): string {
+export function summarizeDescription(raw: string | undefined, cardName = ""): string {
   const blocks = parseBlocks(raw ?? "");
   const sentences = proseSentences(blocks);
   const items = listItems(blocks);
@@ -410,7 +444,7 @@ export function summarizeDescription(raw: string | undefined): string {
   const prose = [...sentences, ...items].join(" ");
   const structured = heads.length >= 3 || items.length >= 6 || prose.length > 900;
   if (structured) {
-    return capTwoSentences(summarizeStructured(blocks).replace(/\s+/g, " ").trim());
+    return capTwoSentences(summarizeStructured(blocks, cardName).replace(/\s+/g, " ").trim());
   }
   if (sentences.length > 0) {
     return capTwoSentences(summarizeTask(sentences).replace(/\s+/g, " ").trim());

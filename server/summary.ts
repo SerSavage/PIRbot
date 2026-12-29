@@ -278,7 +278,7 @@ function isWelcomeCard(card: RoadmapCard): boolean {
 
 function boardBlocks(payload: RoadmapPayload): CardBlock[] {
   const welcome = payload.lists.flatMap((list) => list.cards).find(isWelcomeCard);
-  const link = `**[Roadmap](${TRELLO_BOARD_SHORT_URL})**`;
+  const link = `**[Roadmap](${TRELLO_BOARD_SHORT_URL})** - **[Annals of Ildaran](https://ildaran-wiki.onrender.com/wiki/Main_Page)**`;
   const blocks: CardBlock[] = [];
 
   let title = heading(payload.board.name);
